@@ -16,6 +16,7 @@ import re
 
 logger.info('import ok')
 
+#used the bioimage environment 
 # configuration
 input_path = r"P:\Sophie\uptake_project\Figure6_conservation\KILL-CURVES\scenes\26037_naeg-12hr"
 output_folder = r"26037_results/initial_cleanup/"
