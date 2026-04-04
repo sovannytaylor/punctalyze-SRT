@@ -26,109 +26,109 @@ image_extensions = ['.czi', '.tif', '.tiff', '.lif', '.nd2']
 # Replace these with your real mappings
 
 P1_NAME_DICT = {
-    'B2-B2': 'NAEG-12HR_NORM_BMAP_0_REP1',
-    'B3-B3': 'NAEG-12HR_NORM_BMAP_4_REP1',
-    'B4-B4': 'NAEG-12HR_NORM_BMAP_8_REP1',
-    'B5-B5': 'NAEG-12HR_NORM_BMAP_16_REP1',
-    'B6-B6': 'NAEG-12HR_NORM_BMAP_32_REP1',
-    'B7-B7': 'NAEG-12HR_NORM_LL37_0_REP1',
-    'B8-B8': 'NAEG-12HR_NORM_LL37_4_REP1',
-    'B9-B9': 'NAEG-12HR_NORM_LL37_8_REP1',
-    'B10-B10':'NAEG-12HR_NORM_LL37_16_REP1',
-    'B11-B11':'NAEG-12HR_NORM_LL37_32_REP1',
+    'B2': 'NAEG-12HR_NORM_BMAP_0_REP1',
+    'B3': 'NAEG-12HR_NORM_BMAP_4_REP1',
+    'B4': 'NAEG-12HR_NORM_BMAP_8_REP1',
+    'B5': 'NAEG-12HR_NORM_BMAP_16_REP1',
+    'B6': 'NAEG-12HR_NORM_BMAP_32_REP1',
+    'B7': 'NAEG-12HR_NORM_LL37_0_REP1',
+    'B8': 'NAEG-12HR_NORM_LL37_4_REP1',
+    'B9': 'NAEG-12HR_NORM_LL37_8_REP1',
+    'B10': 'NAEG-12HR_NORM_LL37_16_REP1',
+    'B11': 'NAEG-12HR_NORM_LL37_32_REP1',
 
-    'C2-C2': 'NAEG-12HR_NORM_BMAP_0_REP2',
-    'C3-C3': 'NAEG-12HR_NORM_BMAP_4_REP2',
-    'C4-C4': 'NAEG-12HR_NORM_BMAP_8_REP2',
-    'C5-C5': 'NAEG-12HR_NORM_BMAP_16_REP2',
-    'C6-C6': 'NAEG-12HR_NORM_BMAP_32_REP2',
-    'C7-C7': 'NAEG-12HR_NORM_LL37_0_REP2',
-    'C8-C8': 'NAEG-12HR_NORM_LL37_4_REP2',
-    'C9-C9': 'NAEG-12HR_NORM_LL37_8_REP2',
-    'C10-C10':'NAEG-12HR_NORM_LL37_16_REP2',
-    'C11-C11':'NAEG-12HR_NORM_LL37_32_REP2',
+    'C2': 'NAEG-12HR_NORM_BMAP_0_REP2',
+    'C3': 'NAEG-12HR_NORM_BMAP_4_REP2',
+    'C4': 'NAEG-12HR_NORM_BMAP_8_REP2',
+    'C5': 'NAEG-12HR_NORM_BMAP_16_REP2',
+    'C6': 'NAEG-12HR_NORM_BMAP_32_REP2',
+    'C7': 'NAEG-12HR_NORM_LL37_0_REP2',
+    'C8': 'NAEG-12HR_NORM_LL37_4_REP2',
+    'C9': 'NAEG-12HR_NORM_LL37_8_REP2',
+    'C10': 'NAEG-12HR_NORM_LL37_16_REP2',
+    'C11': 'NAEG-12HR_NORM_LL37_32_REP2',
 
-    'D2-D2': 'NAEG-12HR_NORM_BMAP_0_REP3',
-    'D3-D3': 'NAEG-12HR_NORM_BMAP_4_REP3',
-    'D4-D4': 'NAEG-12HR_NORM_BMAP_8_REP3',
-    'D5-D5': 'NAEG-12HR_NORM_BMAP_16_REP3',
-    'D6-D6': 'NAEG-12HR_NORM_BMAP_32_REP3',
-    'D7-D7': 'NAEG-12HR_NORM_LL37_0_REP3',
-    'D8-D8': 'NAEG-12HR_NORM_LL37_4_REP3',
-    'D9-D9': 'NAEG-12HR_NORM_LL37_8_REP3',
-    'D10-D10':'NAEG-12HR_NORM_LL37_16_REP3',
-    'D11-D11':'NAEG-12HR_NORM_LL37_32_REP3',
+    'D2': 'NAEG-12HR_NORM_BMAP_0_REP3',
+    'D3': 'NAEG-12HR_NORM_BMAP_4_REP3',
+    'D4': 'NAEG-12HR_NORM_BMAP_8_REP3',
+    'D5': 'NAEG-12HR_NORM_BMAP_16_REP3',
+    'D6': 'NAEG-12HR_NORM_BMAP_32_REP3',
+    'D7': 'NAEG-12HR_NORM_LL37_0_REP3',
+    'D8': 'NAEG-12HR_NORM_LL37_4_REP3',
+    'D9': 'NAEG-12HR_NORM_LL37_8_REP3',
+    'D10': 'NAEG-12HR_NORM_LL37_16_REP3',
+    'D11': 'NAEG-12HR_NORM_LL37_32_REP3',
 
-    'E2-E2': 'NAEG-12HR_LPD_BMAP_0_REP1',
-    'E3-E3': 'NAEG-12HR_LPD_BMAP_4_REP1',
-    'E4-E4': 'NAEG-12HR_LPD_BMAP_8_REP1',
-    'E5-E5': 'NAEG-12HR_LPD_BMAP_16_REP1',
-    'E6-E6': 'NAEG-12HR_LPD_BMAP_32_REP1',
-    'E7-E7': 'NAEG-12HR_LPD_LL37_0_REP1',
-    'E8-E8': 'NAEG-12HR_LPD_LL37_4_REP1',
-    'E9-E9': 'NAEG-12HR_LPD_LL37_8_REP1',
-    'E10-E10':'NAEG-12HR_LPD_LL37_16_REP1',
-    'E11-E11':'NAEG-12HR_LPD_LL37_32_REP1',
+    'E2': 'NAEG-12HR_LPD_BMAP_0_REP1',
+    'E3': 'NAEG-12HR_LPD_BMAP_4_REP1',
+    'E4': 'NAEG-12HR_LPD_BMAP_8_REP1',
+    'E5': 'NAEG-12HR_LPD_BMAP_16_REP1',
+    'E6': 'NAEG-12HR_LPD_BMAP_32_REP1',
+    'E7': 'NAEG-12HR_LPD_LL37_0_REP1',
+    'E8': 'NAEG-12HR_LPD_LL37_4_REP1',
+    'E9': 'NAEG-12HR_LPD_LL37_8_REP1',
+    'E10': 'NAEG-12HR_LPD_LL37_16_REP1',
+    'E11': 'NAEG-12HR_LPD_LL37_32_REP1',
 
-    'F2-F2': 'NAEG-12HR_LPD_BMAP_0_REP2',
-    'F3-F3': 'NAEG-12HR_LPD_BMAP_4_REP2',
-    'F4-F4': 'NAEG-12HR_LPD_BMAP_8_REP2',
-    'F5-F5': 'NAEG-12HR_LPD_BMAP_16_REP2',
-    'F6-F6': 'NAEG-12HR_LPD_BMAP_32_REP2',
-    'F7-F7': 'NAEG-12HR_LPD_LL37_0_REP2',
-    'F8-F8': 'NAEG-12HR_LPD_LL37_4_REP2',
-    'F9-F9': 'NAEG-12HR_LPD_LL37_8_REP2',
-    'F10-F10':'NAEG-12HR_LPD_LL37_16_REP2',
-    'F11-F11':'NAEG-12HR_LPD_LL37_32_REP2',
+    'F2': 'NAEG-12HR_LPD_BMAP_0_REP2',
+    'F3': 'NAEG-12HR_LPD_BMAP_4_REP2',
+    'F4': 'NAEG-12HR_LPD_BMAP_8_REP2',
+    'F5': 'NAEG-12HR_LPD_BMAP_16_REP2',
+    'F6': 'NAEG-12HR_LPD_BMAP_32_REP2',
+    'F7': 'NAEG-12HR_LPD_LL37_0_REP2',
+    'F8': 'NAEG-12HR_LPD_LL37_4_REP2',
+    'F9': 'NAEG-12HR_LPD_LL37_8_REP2',
+    'F10': 'NAEG-12HR_LPD_LL37_16_REP2',
+    'F11': 'NAEG-12HR_LPD_LL37_32_REP2',
 
-    'G2-G2': 'NAEG-12HR_LPD_BMAP_0_REP3',
-    'G3-G3': 'NAEG-12HR_LPD_BMAP_4_REP3',
-    'G4-G4': 'NAEG-12HR_LPD_BMAP_8_REP3',
-    'G5-G5': 'NAEG-12HR_LPD_BMAP_16_REP3',
-    'G6-G6': 'NAEG-12HR_LPD_BMAP_32_REP3',
-    'G7-G7': 'NAEG-12HR_LPD_LL37_0_REP3',
-    'G8-G8': 'NAEG-12HR_LPD_LL37_4_REP3',
-    'G9-G9': 'NAEG-12HR_LPD_LL37_8_REP3',
-    'G10-G10':'NAEG-12HR_LPD_LL37_16_REP3',
-    'G11-G11':'NAEG-12HR_LPD_LL37_32_REP3',
+    'G2': 'NAEG-12HR_LPD_BMAP_0_REP3',
+    'G3': 'NAEG-12HR_LPD_BMAP_4_REP3',
+    'G4': 'NAEG-12HR_LPD_BMAP_8_REP3',
+    'G5': 'NAEG-12HR_LPD_BMAP_16_REP3',
+    'G6': 'NAEG-12HR_LPD_BMAP_32_REP3',
+    'G7': 'NAEG-12HR_LPD_LL37_0_REP3',
+    'G8': 'NAEG-12HR_LPD_LL37_4_REP3',
+    'G9': 'NAEG-12HR_LPD_LL37_8_REP3',
+    'G10': 'NAEG-12HR_LPD_LL37_16_REP3',
+    'G11': 'NAEG-12HR_LPD_LL37_32_REP3',
 }
 
 P2_NAME_DICT = {
-    'B2-B2': 'NAEG-12HR_NORM_PR39_0_REP1',
-    'B3-B3': 'NAEG-12HR_NORM_PR39_4_REP1',
-    'B4-B4': 'NAEG-12HR_NORM_PR39_8_REP1',
-    'B5-B5': 'NAEG-12HR_NORM_PR39_16_REP1',
-    'B6-B6': 'NAEG-12HR_NORM_PR39_32_REP1',
+    'B2': 'NAEG-12HR_NORM_PR39_0_REP1',
+    'B3': 'NAEG-12HR_NORM_PR39_4_REP1',
+    'B4': 'NAEG-12HR_NORM_PR39_8_REP1',
+    'B5': 'NAEG-12HR_NORM_PR39_16_REP1',
+    'B6': 'NAEG-12HR_NORM_PR39_32_REP1',
 
-    'C2-C2': 'NAEG-12HR_NORM_PR39_0_REP2',
-    'C3-C3': 'NAEG-12HR_NORM_PR39_4_REP2',
-    'C4-C4': 'NAEG-12HR_NORM_PR39_8_REP2',
-    'C5-C5': 'NAEG-12HR_NORM_PR39_16_REP2',
-    'C6-C6': 'NAEG-12HR_NORM_PR39_32_REP2',
+    'C2': 'NAEG-12HR_NORM_PR39_0_REP2',
+    'C3': 'NAEG-12HR_NORM_PR39_4_REP2',
+    'C4': 'NAEG-12HR_NORM_PR39_8_REP2',
+    'C5': 'NAEG-12HR_NORM_PR39_16_REP2',
+    'C6': 'NAEG-12HR_NORM_PR39_32_REP2',
 
-    'D2-D2': 'NAEG-12HR_NORM_PR39_0_REP3',
-    'D3-D3': 'NAEG-12HR_NORM_PR39_4_REP3',
-    'D4-D4': 'NAEG-12HR_NORM_PR39_8_REP3',
-    'D5-D5': 'NAEG-12HR_NORM_PR39_16_REP3',
-    'D6-D6': 'NAEG-12HR_NORM_PR39_32_REP3',
+    'D2': 'NAEG-12HR_NORM_PR39_0_REP3',
+    'D3': 'NAEG-12HR_NORM_PR39_4_REP3',
+    'D4': 'NAEG-12HR_NORM_PR39_8_REP3',
+    'D5': 'NAEG-12HR_NORM_PR39_16_REP3',
+    'D6': 'NAEG-12HR_NORM_PR39_32_REP3',
 
-    'E2-E2': 'NAEG-12HR_LPD_PR39_0_REP1',
-    'E3-E3': 'NAEG-12HR_LPD_PR39_4_REP1',
-    'E4-E4': 'NAEG-12HR_LPD_PR39_8_REP1',
-    'E5-E5': 'NAEG-12HR_LPD_PR39_16_REP1',
-    'E6-E6': 'NAEG-12HR_LPD_PR39_32_REP1',
+    'E2': 'NAEG-12HR_LPD_PR39_0_REP1',
+    'E3': 'NAEG-12HR_LPD_PR39_4_REP1',
+    'E4': 'NAEG-12HR_LPD_PR39_8_REP1',
+    'E5': 'NAEG-12HR_LPD_PR39_16_REP1',
+    'E6': 'NAEG-12HR_LPD_PR39_32_REP1',
 
-    'F2-F2': 'NAEG-12HR_LPD_PR39_0_REP2',
-    'F3-F3': 'NAEG-12HR_LPD_PR39_4_REP2',
-    'F4-F4': 'NAEG-12HR_LPD_PR39_8_REP2',
-    'F5-F5': 'NAEG-12HR_LPD_PR39_16_REP2',
-    'F6-F6': 'NAEG-12HR_LPD_PR39_32_REP2',
+    'F2': 'NAEG-12HR_LPD_PR39_0_REP2',
+    'F3': 'NAEG-12HR_LPD_PR39_4_REP2',
+    'F4': 'NAEG-12HR_LPD_PR39_8_REP2',
+    'F5': 'NAEG-12HR_LPD_PR39_16_REP2',
+    'F6': 'NAEG-12HR_LPD_PR39_32_REP2',
 
-    'G2-G2': 'NAEG-12HR_LPD_PR39_0_REP3',
-    'G3-G3': 'NAEG-12HR_LPD_PR39_4_REP3',
-    'G4-G4': 'NAEG-12HR_LPD_PR39_8_REP3',
-    'G5-G5': 'NAEG-12HR_LPD_PR39_16_REP3',
-    'G6-G6': 'NAEG-12HR_LPD_PR39_32_REP3',
+    'G2': 'NAEG-12HR_LPD_PR39_0_REP3',
+    'G3': 'NAEG-12HR_LPD_PR39_4_REP3',
+    'G4': 'NAEG-12HR_LPD_PR39_8_REP3',
+    'G5': 'NAEG-12HR_LPD_PR39_16_REP3',
+    'G6': 'NAEG-12HR_LPD_PR39_32_REP3',
 }
 
 PLATE_NAME_DICTS = {
@@ -182,66 +182,54 @@ def get_name_dict_for_file(image_path):
     return PLATE_NAME_DICTS[plate_id]
 
 # function for multi-scene data
-def scene_splitter(image_path, names_mapped):
-    """Split scenes in multi scene acquisitions
-    """
-
-    # get a bioimage object
-    bio_image = BioImage(image_path)
-
-    # get and save scenes
-    for id in bio_image.scenes:
-        id
-        bio_image.set_scene(id)
-        restack = np.stack(bio_image.data[0,:,0,:,:])
-        # make scene x and y dimensions the same (sometimes off by one pixel)
-        restack = squarify(restack)
-        # find matching name
-        name = names_mapped[id]
-        # save image as numpy array
-        np.save(f'{output_folder}{name}.npy', restack)
-
-
-# function for multi-scene data
 def scene_finder(image_path, names_mapped):
-    """Find scenes in multi scene acquisitions
-    """
+    """Find scenes in multi-scene acquisitions."""
 
     czi = CziFile(image_path)
     data, dims = czi.read_image(return_dims=True)
 
     # squeeze unused dims
-    data = np.squeeze(data)  # shape → (4, 16, 2048, 2048)
+    data = np.squeeze(data)
 
-    # stitching
-    bboxes = czi.get_all_mosaic_tile_bounding_boxes()
+    try:
+        # mosaic-specific stitching
+        bboxes = czi.get_all_mosaic_tile_bounding_boxes()
 
-    # Keep only tiles that exist in pixel data
-    tile_positions = []
-    for tile_info, rect in bboxes.items():
-        if tile_info.m_index < data.shape[1]:   # ensure valid tile index
-            tile_positions.append((tile_info.m_index, rect))
+        tile_positions = []
+        for tile_info, rect in bboxes.items():
+            if tile_info.m_index < data.shape[1]:
+                tile_positions.append((tile_info.m_index, rect))
 
-    # Sort by M index
-    tile_positions.sort(key=lambda x: x[0])
-    xs = []
-    ys = []
-    for m_index, rect in tile_positions:
-        xs.append(rect.x)
-        ys.append(rect.y)
-    min_x, min_y = min(xs), min(ys)
-    xs = [x - min_x for x in xs]
-    ys = [y - min_y for y in ys]
-    tile_h, tile_w = data.shape[2], data.shape[3]
-    n_channels = data.shape[0]
-    canvas_w = max(xs) + tile_w
-    canvas_h = max(ys) + tile_h
-    stitched = np.zeros((n_channels, canvas_h, canvas_w), dtype=data.dtype)
+        tile_positions.sort(key=lambda x: x[0])
 
-    for (m_index, rect), x, y in zip(tile_positions, xs, ys):
-        stitched[:, y:y+tile_h, x:x+tile_w] = data[:, m_index, :, :]
+        xs = []
+        ys = []
+        for m_index, rect in tile_positions:
+            xs.append(rect.x)
+            ys.append(rect.y)
 
-    # make scene x and y dimensions the same (sometimes off by one pixel)
+        min_x, min_y = min(xs), min(ys)
+        xs = [x - min_x for x in xs]
+        ys = [y - min_y for y in ys]
+
+        tile_h, tile_w = data.shape[2], data.shape[3]
+        n_channels = data.shape[0]
+        canvas_w = max(xs) + tile_w
+        canvas_h = max(ys) + tile_h
+        stitched = np.zeros((n_channels, canvas_h, canvas_w), dtype=data.dtype)
+
+        for (m_index, rect), x, y in zip(tile_positions, xs, ys):
+            stitched[:, y:y+tile_h, x:x+tile_w] = data[:, m_index, :, :]
+
+    except RuntimeError:
+        logger.info(f"File is not mosaic, using raw data directly: {image_path}")
+        stitched = data
+
+    # make sure non-mosaic single-channel data still has channel axis
+    if stitched.ndim == 2:
+        stitched = np.expand_dims(stitched, axis=0)
+
+    # make scene x and y dimensions the same
     stitched = squarify(stitched)
 
     # find matching name
@@ -249,9 +237,9 @@ def scene_finder(image_path, names_mapped):
     well_name = bio_image.current_scene
     well_id = names_mapped[well_name]
 
-    # if well_id is in 'do_not_quantitate' list, skip saving
+    # if well_id is in do_not_quantitate list, skip saving
     if any(word in well_id for word in do_not_quantitate):
-        logger.info(f'Skipping {well_id} due to do_not_quantitate criteria')
+        logger.info(f"Skipping {well_id} due to do_not_quantitate criteria")
         return
 
     # save image as numpy array
@@ -336,7 +324,10 @@ if __name__ == '__main__':
 
     # --------------- initalize file_list ---------------
     if input_path == r"P:\Sophie\uptake_project\Figure6_conservation\KILL-CURVES\scenes\26037_naeg-12hr":
-        flat_file_list = [input_path + filename for filename in os.listdir(input_path) if any(sub in filename for sub in image_extensions)]
+        flat_file_list = [
+        os.path.join(input_path, filename)
+        for filename in os.listdir(input_path)
+        if any(sub in filename for sub in image_extensions)]
 
     else:
         # find subdirectories of interest
@@ -346,9 +337,11 @@ if __name__ == '__main__':
         walk_list = [item for item in walk_list if any(x in item for x in experiments)]
 
         # read in all image file names
-        file_list = [[f'{root}/{filename}' for filename in files]
-                    for folder_path in walk_list
-                    for root, dirs, files in os.walk(folder_path)]
+        file_list = [
+        [os.path.join(root, filename) for filename in files]
+        for folder_path in walk_list
+        for root, dirs, files in os.walk(folder_path)
+    ]
 
         # flatten file_list
         flat_file_list = [item for sublist in file_list for item in sublist if any(sub in item for sub in image_extensions)]
