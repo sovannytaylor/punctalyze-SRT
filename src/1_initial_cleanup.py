@@ -12,13 +12,129 @@ import xml.etree.ElementTree as ET
 import matplotlib.pyplot as plt
 import bioio_ome_tiff
 import bioio_nd2
+import re
 
 logger.info('import ok')
 
 # configuration
 input_path = r"P:\Sophie\uptake_project\Figure6_conservation\KILL-CURVES\scenes\26037_naeg-12hr"
-output_folder = '26037_results/initial_cleanup/'
+output_folder = r"26037_results/initial_cleanup/"
 image_extensions = ['.czi', '.tif', '.tiff', '.lif', '.nd2']
+
+
+# --------------------------- plate-specific name dictionaries ---------------------------
+# Replace these with your real mappings
+
+P1_NAME_DICT = {
+    'B2-B2': 'NAEG-12HR_NORM_BMAP_0_REP1',
+    'B3-B3': 'NAEG-12HR_NORM_BMAP_4_REP1',
+    'B4-B4': 'NAEG-12HR_NORM_BMAP_8_REP1',
+    'B5-B5': 'NAEG-12HR_NORM_BMAP_16_REP1',
+    'B6-B6': 'NAEG-12HR_NORM_BMAP_32_REP1',
+    'B7-B7': 'NAEG-12HR_NORM_LL37_0_REP1',
+    'B8-B8': 'NAEG-12HR_NORM_LL37_4_REP1',
+    'B9-B9': 'NAEG-12HR_NORM_LL37_8_REP1',
+    'B10-B10':'NAEG-12HR_NORM_LL37_16_REP1',
+    'B11-B11':'NAEG-12HR_NORM_LL37_32_REP1',
+
+    'C2-C2': 'NAEG-12HR_NORM_BMAP_0_REP2',
+    'C3-C3': 'NAEG-12HR_NORM_BMAP_4_REP2',
+    'C4-C4': 'NAEG-12HR_NORM_BMAP_8_REP2',
+    'C5-C5': 'NAEG-12HR_NORM_BMAP_16_REP2',
+    'C6-C6': 'NAEG-12HR_NORM_BMAP_32_REP2',
+    'C7-C7': 'NAEG-12HR_NORM_LL37_0_REP2',
+    'C8-C8': 'NAEG-12HR_NORM_LL37_4_REP2',
+    'C9-C9': 'NAEG-12HR_NORM_LL37_8_REP2',
+    'C10-C10':'NAEG-12HR_NORM_LL37_16_REP2',
+    'C11-C11':'NAEG-12HR_NORM_LL37_32_REP2',
+
+    'D2-D2': 'NAEG-12HR_NORM_BMAP_0_REP3',
+    'D3-D3': 'NAEG-12HR_NORM_BMAP_4_REP3',
+    'D4-D4': 'NAEG-12HR_NORM_BMAP_8_REP3',
+    'D5-D5': 'NAEG-12HR_NORM_BMAP_16_REP3',
+    'D6-D6': 'NAEG-12HR_NORM_BMAP_32_REP3',
+    'D7-D7': 'NAEG-12HR_NORM_LL37_0_REP3',
+    'D8-D8': 'NAEG-12HR_NORM_LL37_4_REP3',
+    'D9-D9': 'NAEG-12HR_NORM_LL37_8_REP3',
+    'D10-D10':'NAEG-12HR_NORM_LL37_16_REP3',
+    'D11-D11':'NAEG-12HR_NORM_LL37_32_REP3',
+
+    'E2-E2': 'NAEG-12HR_LPD_BMAP_0_REP1',
+    'E3-E3': 'NAEG-12HR_LPD_BMAP_4_REP1',
+    'E4-E4': 'NAEG-12HR_LPD_BMAP_8_REP1',
+    'E5-E5': 'NAEG-12HR_LPD_BMAP_16_REP1',
+    'E6-E6': 'NAEG-12HR_LPD_BMAP_32_REP1',
+    'E7-E7': 'NAEG-12HR_LPD_LL37_0_REP1',
+    'E8-E8': 'NAEG-12HR_LPD_LL37_4_REP1',
+    'E9-E9': 'NAEG-12HR_LPD_LL37_8_REP1',
+    'E10-E10':'NAEG-12HR_LPD_LL37_16_REP1',
+    'E11-E11':'NAEG-12HR_LPD_LL37_32_REP1',
+
+    'F2-F2': 'NAEG-12HR_LPD_BMAP_0_REP2',
+    'F3-F3': 'NAEG-12HR_LPD_BMAP_4_REP2',
+    'F4-F4': 'NAEG-12HR_LPD_BMAP_8_REP2',
+    'F5-F5': 'NAEG-12HR_LPD_BMAP_16_REP2',
+    'F6-F6': 'NAEG-12HR_LPD_BMAP_32_REP2',
+    'F7-F7': 'NAEG-12HR_LPD_LL37_0_REP2',
+    'F8-F8': 'NAEG-12HR_LPD_LL37_4_REP2',
+    'F9-F9': 'NAEG-12HR_LPD_LL37_8_REP2',
+    'F10-F10':'NAEG-12HR_LPD_LL37_16_REP2',
+    'F11-F11':'NAEG-12HR_LPD_LL37_32_REP2',
+
+    'G2-G2': 'NAEG-12HR_LPD_BMAP_0_REP3',
+    'G3-G3': 'NAEG-12HR_LPD_BMAP_4_REP3',
+    'G4-G4': 'NAEG-12HR_LPD_BMAP_8_REP3',
+    'G5-G5': 'NAEG-12HR_LPD_BMAP_16_REP3',
+    'G6-G6': 'NAEG-12HR_LPD_BMAP_32_REP3',
+    'G7-G7': 'NAEG-12HR_LPD_LL37_0_REP3',
+    'G8-G8': 'NAEG-12HR_LPD_LL37_4_REP3',
+    'G9-G9': 'NAEG-12HR_LPD_LL37_8_REP3',
+    'G10-G10':'NAEG-12HR_LPD_LL37_16_REP3',
+    'G11-G11':'NAEG-12HR_LPD_LL37_32_REP3',
+}
+
+P2_NAME_DICT = {
+    'B2-B2': 'NAEG-12HR_NORM_PR39_0_REP1',
+    'B3-B3': 'NAEG-12HR_NORM_PR39_4_REP1',
+    'B4-B4': 'NAEG-12HR_NORM_PR39_8_REP1',
+    'B5-B5': 'NAEG-12HR_NORM_PR39_16_REP1',
+    'B6-B6': 'NAEG-12HR_NORM_PR39_32_REP1',
+
+    'C2-C2': 'NAEG-12HR_NORM_PR39_0_REP2',
+    'C3-C3': 'NAEG-12HR_NORM_PR39_4_REP2',
+    'C4-C4': 'NAEG-12HR_NORM_PR39_8_REP2',
+    'C5-C5': 'NAEG-12HR_NORM_PR39_16_REP2',
+    'C6-C6': 'NAEG-12HR_NORM_PR39_32_REP2',
+
+    'D2-D2': 'NAEG-12HR_NORM_PR39_0_REP3',
+    'D3-D3': 'NAEG-12HR_NORM_PR39_4_REP3',
+    'D4-D4': 'NAEG-12HR_NORM_PR39_8_REP3',
+    'D5-D5': 'NAEG-12HR_NORM_PR39_16_REP3',
+    'D6-D6': 'NAEG-12HR_NORM_PR39_32_REP3',
+
+    'E2-E2': 'NAEG-12HR_LPD_PR39_0_REP1',
+    'E3-E3': 'NAEG-12HR_LPD_PR39_4_REP1',
+    'E4-E4': 'NAEG-12HR_LPD_PR39_8_REP1',
+    'E5-E5': 'NAEG-12HR_LPD_PR39_16_REP1',
+    'E6-E6': 'NAEG-12HR_LPD_PR39_32_REP1',
+
+    'F2-F2': 'NAEG-12HR_LPD_PR39_0_REP2',
+    'F3-F3': 'NAEG-12HR_LPD_PR39_4_REP2',
+    'F4-F4': 'NAEG-12HR_LPD_PR39_8_REP2',
+    'F5-F5': 'NAEG-12HR_LPD_PR39_16_REP2',
+    'F6-F6': 'NAEG-12HR_LPD_PR39_32_REP2',
+
+    'G2-G2': 'NAEG-12HR_LPD_PR39_0_REP3',
+    'G3-G3': 'NAEG-12HR_LPD_PR39_4_REP3',
+    'G4-G4': 'NAEG-12HR_LPD_PR39_8_REP3',
+    'G5-G5': 'NAEG-12HR_LPD_PR39_16_REP3',
+    'G6-G6': 'NAEG-12HR_LPD_PR39_32_REP3',
+}
+
+PLATE_NAME_DICTS = {
+    'P1': P1_NAME_DICT,
+    'P2': P2_NAME_DICT,
+}
 
 
 def squarify(image_stack):
@@ -37,6 +153,33 @@ def squarify(image_stack):
     image_stack = np.array(new_channels)
     return image_stack
 
+
+def get_plate_id_from_filename(image_path):
+    """
+    Extract plate ID like P1 or P2 from filename.
+
+    Example filename:
+    26037_NAEG-P1-12HR-01-Split Scenes (Write files)-08-Scene-11-C11-C11.czi
+    """
+    basename = os.path.basename(image_path)
+    match = re.search(r'(P\d+)', basename)
+
+    if match:
+        return match.group(1)
+
+    raise ValueError(f"Could not determine plate ID from filename: {basename}")
+
+
+def get_name_dict_for_file(image_path):
+    """
+    Return the correct well-name mapping dictionary based on plate ID in filename.
+    """
+    plate_id = get_plate_id_from_filename(image_path)
+
+    if plate_id not in PLATE_NAME_DICTS:
+        raise KeyError(f"No dictionary found for plate ID: {plate_id}")
+
+    return PLATE_NAME_DICTS[plate_id]
 
 # function for multi-scene data
 def scene_splitter(image_path, names_mapped):
@@ -186,46 +329,13 @@ def image_converter(image_path, output_folder, tiff=False, MIP=False, array=True
         np.save(f'{output_folder}{short_name}_mip.npy', mip_image)
 
 
+
+
+
 if __name__ == '__main__':
-    
-    # --------------- dictionary of sample names ---------------
-    name_dict = {
-        'B2-B2': 'jetprime_eGFP-co-mCherry_LIP5',
-        'B3-B3': 'jetprime_FREE1-co-mCherry_LIP5',
-        'B4-B4': 'jetprime_FLOE2-co-mCherry_LIP5',
-        'B5-B5': 'jetprime_FLOE3-co-mCherry_LIP5',
-        'B6-B6': 'jetprime_SKD1-co-mCherry_LIP5',
-        'B7-B7': 'jetprime_ISTL1-co-mCherry_LIP5',
-        'B8-B8': 'jetprime_mCherry_LIP5',
-        'B9-B9': 'jetprime_noDNA',
-        'C2-C2': 'jetprime_eGFP-co-mCherry_LIP5',
-        'C3-C3': 'jetprime_FREE1-co-mCherry_LIP5',
-        'C4-C4': 'jetprime_FLOE2-co-mCherry_LIP5',
-        'C5-C5': 'jetprime_FLOE3-co-mCherry_LIP5',
-        'C6-C6': 'jetprime_SKD1-co-mCherry_LIP5',
-        'C7-C7': 'jetprime_ISTL1-co-mCherry_LIP5',
-        'C8-C8': 'jetprime_mCherry_LIP5',
-        'C9-C9': 'jetprime_noDNA',
-        'E2-E2': 'lipo_eGFP-co-mCherry_LIP5',
-        'E3-E3': 'lipo_FREE1-co-mCherry_LIP5',
-        'E4-E4': 'lipo_FLOE2-co-mCherry_LIP5',
-        'E5-E5': 'lipo_FLOE3-co-mCherry_LIP5',
-        'E6-E6': 'lipo_SKD1-co-mCherry_LIP5',
-        'E7-E7': 'lipo_ISTL1-co-mCherry_LIP5',
-        'E8-E8': 'lipo_mCherry_LIP5',
-        'E9-E9': 'lipo_noDNA',
-        'F2-F2': 'lipo_eGFP-co-mCherry_LIP5',
-        'F3-F3': 'lipo_FREE1-co-mCherry_LIP5',
-        'F4-F4': 'lipo_FLOE2-co-mCherry_LIP5',
-        'F5-F5': 'lipo_FLOE3-co-mCherry_LIP5',
-        'F6-F6': 'lipo_SKD1-co-mCherry_LIP5',
-        'F7-F7': 'lipo_ISTL1-co-mCherry_LIP5',
-        'F8-F8': 'lipo_mCherry_LIP5',
-        'F9-F9': 'lipo_noDNA'
-    }
 
     # --------------- initalize file_list ---------------
-    if input_path == 'raw_data/':
+    if input_path == r"P:\Sophie\uptake_project\Figure6_conservation\KILL-CURVES\scenes\26037_naeg-12hr":
         flat_file_list = [input_path + filename for filename in os.listdir(input_path) if any(sub in filename for sub in image_extensions)]
 
     else:
@@ -244,7 +354,7 @@ if __name__ == '__main__':
         flat_file_list = [item for sublist in file_list for item in sublist if any(sub in item for sub in image_extensions)]
 
     # remove images that do not require analysis (e.g., qualitative controls)
-    do_not_quantitate = ['_no-', 'noDNA', 'UT'] 
+    do_not_quantitate = [] 
     image_names = [filename for filename in flat_file_list if not any(word in filename for word in do_not_quantitate)]
 
     # remove duplicates
@@ -254,6 +364,13 @@ if __name__ == '__main__':
     # --------------- collect image names and convert ---------------
     # collect and convert images to np arrays
     for name in image_names:
-        image_converter(name, output_folder=f'{output_folder}', find_scenes=True, name_dict=name_dict)
+        current_name_dict = get_name_dict_for_file(name)
+
+        image_converter(
+            name,
+            output_folder=output_folder,
+            find_scenes=True,
+            name_dict=current_name_dict
+        )
 
     logger.info('initial cleanup complete :-)')
