@@ -17,8 +17,8 @@ logger_setup();
 
 logger.info('import ok')
 
-image_folder = 'results/initial_cleanup/'
-output_folder = 'results/cellpose_masking/'
+image_folder = '26037_results/initial_cleanup/'
+output_folder = '26037_results/cellpose_masking/'
 
 if not os.path.exists(output_folder):
     os.mkdir(output_folder)
@@ -133,17 +133,26 @@ if __name__ == '__main__':
     # ---------------- prepare images ----------------
     # Cellpose-SAM will use the first 3 channels of your image, truncating the rest. It has been trained with the cytoplasm and nuclear channels in any order, with the other channel set to zero.
     # you can combine two stains to create your "cytoplasm" channel
-    # in this example indices 0 and 1 (1st and 2nd) have two cellular stains, and nuclei are in index 2 (3rd channel)
-    imgs_cp = [np.stack((img[[0,1]].sum(axis=0), img[2]), axis=0) for name, img in images_dict.items()]
-
+    # in this example indices 0 and 1 are combined for the cell/ cytoplasmic mask, i dont want a nuclear mask 
+    imgs_cp = [
+        np.stack(
+            (
+                img[[0, 1]].sum(axis=0),
+                np.zeros_like(img[0]),
+                np.zeros_like(img[0])
+            ),
+            axis=0
+        )
+        for name, img in images_dict.items()
+    ]   
     # other packages to preprocess images and improve segmentation if needed
     # gaussian_blur = [filters.gaussian(image, sigma=1, multichannel=True) for image in imgs_cp]
     # brightened = [np.clip(channel*5, 0, 65535).astype(np.uint16) for channel in imgs_cp] # assumes 16-bit images
 
     # ---------------- apply cellpose ----------------
-    masks, flows, styles = apply_cellpose(imgs_cp, niter=2000, big_images=True)
+    masks, flows, styles = apply_cellpose(imgs_cp, niter=2000, big_images=True,cellprob_threshold=-2.0, flow_threshold=0.8, diameter=25)
     # check the masks with visualisation, else you can skip this step
-    visualise_cell_pose(imgs_cp, masks, flows, big_images=True)
+    visualise_cell_pose(imgs_cp[:5], masks, flows, big_images=True)
 
     # ---------------- save masks ----------------
     np.save(f'{output_folder}cellpose_cellmasks.npy', masks)
