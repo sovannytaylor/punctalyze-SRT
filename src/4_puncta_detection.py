@@ -1,6 +1,11 @@
 """
 Detect and analyze features of nucleoli per nucleus
 (Modified from your puncta pipeline)
+
+Updated so that:
+- nucleoli segmentation can use one channel
+- nucleolar/nuclear intensity measurements can use another channel
+- morphology always comes from the segmented nucleolar mask
 """
 
 import os
@@ -39,36 +44,53 @@ sns.set_palette('Paired')
 
 # --- configuration ---
 SAT_FRAC_CUTOFF = 0.01  # for consistency with remove_saturated_cells
-COI_1 = 0  # channel of interest for saturation check (nucleoli marker, e.g., FBL)
-COI_2 = 1  # secondary channel of interest for comparisons (other)
-COI_1_name = 'fbl'  # name of the first channel of interest, for plotting
-COI_2_name = 'nopp140'  # name of the second channel of interest, for plotting
-SCALE_PX = (294.67 / 2720)  # size of one pixel in units specified by the next constant
 
+# ----------------------------
+# CHANNEL CONFIGURATION
+# ----------------------------
+# SEGMENTATION_CHANNEL:
+#   used to detect nucleoli / create nucleolar masks
+#
+# PRIMARY_MEASURE_CHANNEL:
+#   used for nucleoli_intensity_mean, nucleoli_cv, nucleoli_skew,
+#   nucleus_coi1_intensity_mean, nucleus_cv, nucleus_skew
+#
+# SECONDARY_MEASURE_CHANNEL:
+#   optional comparison channel measured inside the SAME masks
+
+SEGMENTATION_CHANNEL = 0
+PRIMARY_MEASURE_CHANNEL = 0
+SECONDARY_MEASURE_CHANNEL = 1
+
+SEGMENTATION_CHANNEL_NAME = 'fbl'
+PRIMARY_MEASURE_CHANNEL_NAME = 'fbl'
+SECONDARY_MEASURE_CHANNEL_NAME = 'nopp140'
+
+SCALE_PX = (294.67 / 2720)  # size of one pixel in units specified by the next constant
 SHOW_SURVIVORS_ONLY = True  # proofs show nucleoli masks after filtering
 
 # --- quantification region ---
 # nucleoli detection is typically done inside nuclei
 QUANT_REGION = "nucleus"
 
-# --- nucleoli detection parameters (retuned for whole nucleoli) ---
+# --- nucleoli detection parameters ---
 NUC_SMOOTH_SIGMA = 2.0        # stronger smoothing to suppress texture
-THR_METHOD = "otsu"           # try otsu first; can switch back to "mad"
+THR_METHOD = "otsu"           # "otsu" or "mad"
 THR_K = 2.5                   # only used if THR_METHOD="mad"
-MIN_NUCLEOLI_SIZE = 250       # raise if still getting junk
-MAX_NUCLEOLI_SIZE = 8000 
+MIN_NUCLEOLI_SIZE = 250
+MAX_NUCLEOLI_SIZE = 8000
 FILL_HOLES = True
 
 # morphology for joining fragmented nucleolar regions
 CLOSING_RADIUS = 2
-OPENING_RADIUS = 0            # set to 1 only if you have obvious salt noise
+OPENING_RADIUS = 0
 
 # keep off for now
 SPLIT_TOUCHING = False
 PEAK_MIN_DIST = 12
 WATERSHED_COMPACTNESS = 0.0
 
-SCALE_UNIT = 'um'  # units for the scale bar
+SCALE_UNIT = 'um'
 image_folder = 'results/initial_cleanup/'
 mask_folder = 'results/napari_masking/'
 output_folder = 'results/summary_calculations/'
@@ -79,7 +101,6 @@ for folder in [output_folder, proofs_folder]:
         os.mkdir(folder)
 
 
-
 def feature_extractor(mask, properties=None):
     """
     Extract richer morphology + intensity-ready geometry from a labeled mask.
@@ -87,21 +108,14 @@ def feature_extractor(mask, properties=None):
     """
     if properties is None:
         properties = [
-            # core
             'label', 'area',
-            # shape / elongation
             'eccentricity',
             'major_axis_length', 'minor_axis_length',
             'orientation',
-            # boundary / compactness
             'perimeter', 'perimeter_crofton',
-            # solidity/convexity
             'solidity', 'convex_area',
-            # bounding box for extent
             'bbox',
-            # moment-based shape
             'moments_hu',
-            # proofing
             'coords'
         ]
 
@@ -109,16 +123,14 @@ def feature_extractor(mask, properties=None):
     df = pd.DataFrame(props)
 
     # regionprops_table expands bbox into bbox-0..bbox-3
-    # (min_row, min_col, max_row, max_col)
     bbox_cols = [c for c in df.columns if c.startswith("bbox-")]
     if len(bbox_cols) == 4:
         minr, minc, maxr, maxc = (df["bbox-0"], df["bbox-1"], df["bbox-2"], df["bbox-3"])
         bbox_area = (maxr - minr) * (maxc - minc)
         df["bbox_area"] = bbox_area.astype(float)
-        df["extent"] = df["area"] / (df["bbox_area"] + 1e-9)  # how full the bbox is
+        df["extent"] = df["area"] / (df["bbox_area"] + 1e-9)
 
     return df
-
 
 
 def load_images(image_folder):
@@ -153,7 +165,6 @@ def build_quant_masks(masks, region="cell"):
             quant_masks[name] = cell_mask
 
         elif region == "nucleus":
-            # ensure labeled nuclei (not just binary)
             quant_masks[name] = morphology.label(nuc_mask > 0)
 
         else:
@@ -167,7 +178,7 @@ def generate_cytoplasm_masks(masks):
     cyto_masks = {}
     for name, img in masks.items():
         cell_mask, nuc_mask = img[0], img[1]
-        cell_bin = (cell_mask > 0).astype(int)  # make binary masks
+        cell_bin = (cell_mask > 0).astype(int)
         nuc_bin = (nuc_mask > 0).astype(int)
 
         single_cyto = []
@@ -189,20 +200,35 @@ def generate_cytoplasm_masks(masks):
 
 
 def filter_saturated_images(images, quant_masks, masks):
+    """
+    Return a dict per image with explicit channel roles:
+    - segmentation image
+    - primary measurement image
+    - secondary measurement image
+    - filtered nucleus labels
+    """
     logger.info('filtering saturated cells...')
     filtered = {}
     for name, img in images.items():
-        # Build a stack: [other, coi1, quant mask]
         stack = np.stack([
-            img[COI_2], img[COI_1], quant_masks[name]
+            img[SECONDARY_MEASURE_CHANNEL],
+            img[PRIMARY_MEASURE_CHANNEL],
+            quant_masks[name]
         ])
-        # apply imported saturation check function
+
         cells_or_nuclei_filtered = remove_saturated_cells(
             image_stack=stack,
             mask_stack=masks[name],
-            COI=COI_1
+            COI=1  # PRIMARY_MEASURE_CHANNEL is stack index 1 here
         )
-        filtered[name] = np.stack([img[COI_2], img[COI_1], cells_or_nuclei_filtered])
+
+        filtered[name] = {
+            "secondary": img[SECONDARY_MEASURE_CHANNEL],
+            "primary": img[PRIMARY_MEASURE_CHANNEL],
+            "segmentation": img[SEGMENTATION_CHANNEL],
+            "mask": cells_or_nuclei_filtered
+        }
+
     logger.info('saturated cells filtered.')
     return filtered
 
@@ -215,6 +241,7 @@ def _mad(x):
     x = np.asarray(x)
     med = np.median(x)
     return np.median(np.abs(x - med)) + 1e-9
+
 
 def detect_nucleoli_labels_for_image(
     nuc_img,
@@ -237,14 +264,13 @@ def detect_nucleoli_labels_for_image(
 
     Strategy:
     - work per nucleus
-    - segment on SMOOTHED RAW nucleolar channel
-    - use threshold + closing + hole fill to get whole nucleolus territory
+    - segment on SMOOTHED RAW segmentation channel
+    - use threshold + closing + hole fill to get nucleolar territory
     - optional watershed kept available but OFF by default
     """
     out = np.zeros_like(nuc_img, dtype=np.int32)
     next_id = 1
 
-    # smooth once globally
     smooth = gaussian(nuc_img, sigma=smooth_sigma, preserve_range=True)
 
     for lbl in np.unique(nucleus_labels):
@@ -257,7 +283,6 @@ def detect_nucleoli_labels_for_image(
         if vals.size < 20:
             continue
 
-        # threshold within this nucleus only
         if thr_method == "otsu":
             try:
                 thr = threshold_otsu(vals)
@@ -272,21 +297,17 @@ def detect_nucleoli_labels_for_image(
 
         binary = (smooth > thr) & region
 
-        # remove tiny junk first
         binary = morphology.remove_small_objects(binary, min_size=min_size)
 
-        # merge fragmented nucleolar territory
         if closing_radius > 0:
             binary = morphology.binary_closing(binary, morphology.disk(closing_radius))
 
-        # optional light cleanup for isolated specks
         if opening_radius > 0:
             binary = morphology.binary_opening(binary, morphology.disk(opening_radius))
 
         if fill_holes:
             binary = ndi.binary_fill_holes(binary)
 
-        # relabel and size filter again after morphology
         lab = measure.label(binary)
 
         if lab.max() == 0:
@@ -302,7 +323,6 @@ def detect_nucleoli_labels_for_image(
 
         lab = measure.label(keep_mask)
 
-        # optional split if later you find true merged nucleoli
         if split_touching and lab.max() > 0:
             dist = ndi.distance_transform_edt(lab > 0)
 
@@ -326,7 +346,6 @@ def detect_nucleoli_labels_for_image(
                     compactness=watershed_compactness
                 )
 
-        # write into global output with unique IDs
         for k in np.unique(lab):
             if k == 0:
                 continue
@@ -344,16 +363,17 @@ def collect_nucleoli_features(image_dict):
     results = []
 
     for name, img in image_dict.items():
-        coi2, coi1, mask = img  # mask is your quant mask; for QUANT_REGION="nucleus" it's labeled nuclei
-        nucleus_labels = mask
+        secondary_img = img["secondary"]
+        primary_img = img["primary"]
+        segmentation_img = img["segmentation"]
+        nucleus_labels = img["mask"]
 
-        # detect nucleoli for the whole image
+        # detect nucleoli using segmentation channel
         nucleoli_labels = detect_nucleoli_labels_for_image(
-            nuc_img=coi1,
+            nuc_img=segmentation_img,
             nucleus_labels=nucleus_labels
         )
 
-        # nucleus outlines for proofs/optional storage
         contours = measure.find_contours((nucleus_labels > 0).astype(int), 0.8)
         contour = [c for c in contours if len(c) >= 100]
 
@@ -373,19 +393,19 @@ def collect_nucleoli_features(image_dict):
             if df_n.empty:
                 continue
 
-            # object-level intensity stats
+            # object-level intensity stats from PRIMARY / SECONDARY measurement channels
             stats_rows = []
             for _, row in df_n.iterrows():
                 obj_lbl = int(row['nucleoli_label'])
                 o_mask = (nuc_nucleoli == obj_lbl)
 
-                v1 = coi1[o_mask]
-                v2 = coi2[o_mask]
+                v_primary = primary_img[o_mask]
+                v_secondary = secondary_img[o_mask]
 
-                mean1 = float(np.mean(v1)) if v1.size else np.nan
-                mean2 = float(np.mean(v2)) if v2.size else np.nan
-                cv = float(np.std(v1) / (np.mean(v1) + 1e-9)) if v1.size else np.nan
-                skew_stat = skewtest(v1).statistic if v1.size >= 8 else np.nan
+                mean1 = float(np.mean(v_primary)) if v_primary.size else np.nan
+                mean2 = float(np.mean(v_secondary)) if v_secondary.size else np.nan
+                cv = float(np.std(v_primary) / (np.mean(v_primary) + 1e-9)) if v_primary.size else np.nan
+                skew_stat = skewtest(v_primary).statistic if v_primary.size >= 8 else np.nan
 
                 stats_rows.append({
                     "nucleoli_cv": cv,
@@ -397,9 +417,9 @@ def collect_nucleoli_features(image_dict):
             df_stats = pd.DataFrame(stats_rows)
             df = pd.concat([df_n.reset_index(drop=True), df_stats], axis=1)
 
-            # nucleus-level stats
-            v1_nuc = coi1[nuc_mask]
-            v2_nuc = coi2[nuc_mask]
+            # nucleus-level stats from PRIMARY / SECONDARY measurement channels
+            v1_nuc = primary_img[nuc_mask]
+            v2_nuc = secondary_img[nuc_mask]
             mean1_nuc = float(np.mean(v1_nuc)) if v1_nuc.size else np.nan
             std1_nuc = float(np.std(v1_nuc)) if v1_nuc.size else np.nan
 
@@ -413,84 +433,56 @@ def collect_nucleoli_features(image_dict):
             df['nucleus_coi2_intensity_mean'] = float(np.mean(v2_nuc)) if v2_nuc.size else np.nan
             df['nucleus_coords'] = [contour] * len(df)
 
+            # save channel metadata for traceability
+            df['segmentation_channel_idx'] = SEGMENTATION_CHANNEL
+            df['primary_measure_channel_idx'] = PRIMARY_MEASURE_CHANNEL
+            df['secondary_measure_channel_idx'] = SECONDARY_MEASURE_CHANNEL
+            df['segmentation_channel_name'] = SEGMENTATION_CHANNEL_NAME
+            df['primary_measure_channel_name'] = PRIMARY_MEASURE_CHANNEL_NAME
+            df['secondary_measure_channel_name'] = SECONDARY_MEASURE_CHANNEL_NAME
+
             results.append(df)
 
     logger.info('feature extraction done.')
     return pd.concat(results, ignore_index=True) if results else pd.DataFrame()
 
 
-
 def extra_nucleoli_features(df):
     """
     Add interpretable shape + heterogeneity metrics.
-    (This is the best place because it keeps collect_nucleoli_features simpler.)
     """
     df = df.copy()
 
-    # ---- basic derived geometry ----
     df['nucleoli_aspect_ratio'] = df['nucleoli_minor_axis_length'] / (df['nucleoli_major_axis_length'] + 1e-9)
-
-    # circularity (1 = perfect circle)
     df['nucleoli_circularity'] = (4 * np.pi * df['nucleoli_area']) / (df['nucleoli_perimeter']**2 + 1e-9)
-
-    # compactness variants (sometimes more stable than circularity if perimeter noisy)
-    # higher = more compact for this definition
     df['nucleoli_compactness'] = (df['nucleoli_perimeter']**2) / (4 * np.pi * df['nucleoli_area'] + 1e-9)
-
-    # equivalent diameter (diameter of circle with same area)
     df['nucleoli_equiv_diameter'] = 2.0 * np.sqrt(df['nucleoli_area'] / np.pi)
 
-    # convexity & concavity-ish measures
-    # solidity is area/convex_area (already from regionprops)
-    # "convexity" here uses perimeter vs convex hull proxy; perimeter_crofton tends to be smoother
     if 'nucleoli_perimeter_crofton' in df.columns:
         df['nucleoli_perimeter_ratio'] = df['nucleoli_perimeter'] / (df['nucleoli_perimeter_crofton'] + 1e-9)
     else:
         df['nucleoli_perimeter_ratio'] = np.nan
 
-    # ---- moment invariants (Hu moments) ----
-    # regionprops_table returns moments_hu-0 ... moments_hu-6
     hu_cols = [c for c in df.columns if c.startswith("nucleoli_moments_hu-")]
     if len(hu_cols) > 0:
-        # Log-transform (common) to spread values and reduce dynamic range issues:
-        # -sign(x)*log10(|x|) (with epsilon)
         for c in hu_cols:
             x = df[c].astype(float)
             df[c + "_log"] = -np.sign(x) * np.log10(np.abs(x) + 1e-30)
 
-        # a single summary (optional): L2 norm of log Hu moments
         log_cols = [c + "_log" for c in hu_cols]
         df["nucleoli_hu_log_norm"] = np.sqrt(np.sum(df[log_cols].to_numpy()**2, axis=1))
 
-    # ---- intensity heterogeneity that matches your existing intensity stats ----
-    # You already compute:
-    # nucleoli_intensity_mean, nucleoli_cv, nucleoli_skew
-    # Add a robust heterogeneity metric: (p90 - p10) / median, per object
-    #
-    # This requires per-object pixel intensities; easiest is to compute it in collect_nucleoli_features.
-    # So here we only compute nucleus-normalized metrics and ratios.
-
-    # partition coefficients vs nucleus mean
     df['coi2_partition_coeff'] = df['nucleoli_intensity_mean_in_coi2'] / (df['nucleus_coi2_intensity_mean'] + 1e-9)
     df['coi1_partition_coeff'] = df['nucleoli_intensity_mean'] / (df['nucleus_coi1_intensity_mean'] + 1e-9)
 
-    # ---- per-nucleus "context" ratios that are often meaningful ----
-    # how big is the nucleolus relative to the nucleus
     df['nucleoli_area_fraction_of_nucleus'] = df['nucleoli_area'] / (df['nucleus_size'] + 1e-9)
-
-    # intensity enrichment over nucleus mean (same as partition coeff for coi1 but explicit naming)
     df['nucleoli_enrichment_coi1'] = df['nucleoli_intensity_mean'] / (df['nucleus_coi1_intensity_mean'] + 1e-9)
-
-    # shape * intensity combined: big + bright nucleoli stand out strongly
     df['nucleoli_mass_coi1'] = df['nucleoli_area'] * df['nucleoli_intensity_mean']
 
     return df
 
 
 def aggregate_features_by_group(df, group_cols, agg_cols, agg_func='mean'):
-    """
-    Aggregate multiple columns by group and merge results into a single DataFrame.
-    """
     grouped_dfs = []
     for col in agg_cols:
         agg_df = df.groupby(group_cols)[col].agg(agg_func).reset_index()
@@ -502,7 +494,7 @@ def aggregate_features_by_group(df, group_cols, agg_cols, agg_func='mean'):
     )
     return merged_df.reset_index(drop=True)
 
-# --- helper for debugging issues with nucleoli segmentation
+
 def debug_nucleoli_steps(
     nuc_img,
     nucleus_labels,
@@ -561,61 +553,60 @@ def debug_nucleoli_steps(
 
     return smooth, binary_raw, binary_clean
 
+
 # --- Proof Plotting ---
 def generate_proofs(df, image_dict):
     """
     5-panel proof:
-      (1) Other channel raw
-      (2) Nucleoli channel raw
-      (3) Smoothed nucleoli image
+      (1) Other/secondary channel raw
+      (2) Primary measurement channel raw
+      (3) Smoothed segmentation image
       (4) Binary threshold mask
-      (5) Final survivors overlaid
+      (5) Final survivors overlaid on primary image
     """
     logger.info('Generating proof plots...')
     for name, img in image_dict.items():
-        coi2, coi1, mask = img  # mask is nucleus labels
+        secondary_img = img["secondary"]
+        primary_img = img["primary"]
+        segmentation_img = img["segmentation"]
+        mask = img["mask"]
 
-        region_img = coi1 * (mask > 0)
+        region_img = primary_img * (mask > 0)
 
         contours = measure.find_contours((mask > 0).astype(int), 0.8)
         contours = [c for c in contours if len(c) >= 100]
 
         smooth_dbg, binary_raw_dbg, binary_clean_dbg = debug_nucleoli_steps(
-            nuc_img=coi1,
+            nuc_img=segmentation_img,
             nucleus_labels=mask
         )
 
         survivors = detect_nucleoli_labels_for_image(
-            nuc_img=coi1,
+            nuc_img=segmentation_img,
             nucleus_labels=mask
         )
 
         fig, axes = plt.subplots(1, 5, figsize=(24, 6))
         ax0, ax1, ax2, ax3, ax4 = axes
 
-        # panel 1
-        ax0.imshow(coi2, cmap='gray_r')
-        ax0.set_title(f'{COI_2_name} (other)')
+        ax0.imshow(secondary_img, cmap='gray_r')
+        ax0.set_title(f'{SECONDARY_MEASURE_CHANNEL_NAME} (secondary)')
         ax0.axis('off')
 
-        # panel 2
-        ax1.imshow(coi1, cmap='gray_r')
-        ax1.set_title(f'{COI_1_name} raw')
+        ax1.imshow(primary_img, cmap='gray_r')
+        ax1.set_title(f'{PRIMARY_MEASURE_CHANNEL_NAME} raw')
         ax1.axis('off')
 
-        # panel 3
         ax2.imshow(smooth_dbg, cmap='gray_r')
-        ax2.set_title('smoothed')
+        ax2.set_title(f'{SEGMENTATION_CHANNEL_NAME} smoothed')
         ax2.axis('off')
 
-        # panel 4
         ax3.imshow(binary_clean_dbg, cmap='gray')
         for line in contours:
             ax3.plot(line[:, 1], line[:, 0], c='red', lw=0.5)
         ax3.set_title('binary cleaned')
         ax3.axis('off')
 
-        # panel 5
         ax4.imshow(region_img, cmap='gray_r')
         for line in contours:
             ax4.plot(line[:, 1], line[:, 0], c='k', lw=0.6)
@@ -647,11 +638,9 @@ if __name__ == '__main__':
     images = load_images(image_folder)
     masks = load_masks(mask_folder)
 
-    # -- collect and filter nucleus masks ---
     quant_masks = build_quant_masks(masks, QUANT_REGION)
     filtered = filter_saturated_images(images, quant_masks, masks)
 
-    # --- feature extraction ---
     features = collect_nucleoli_features(filtered)
     if features.empty:
         logger.warning("No nucleoli detected after filtering; nothing to save/plot.")
@@ -659,23 +648,11 @@ if __name__ == '__main__':
 
     features = extra_nucleoli_features(features)
 
-    # --- generate proofs ---
     generate_proofs(features, filtered)
     logger.info('proofs complete.')
 
-    # --- data wrangling ---
     logger.info('starting data wrangling and saving...')
 
-    # pick columns you care about
-    cols = [c for c in features.columns if '_coords' not in c]
-    cols = [
-        'nucleoli_area', 'nucleoli_eccentricity', 'nucleoli_aspect_ratio',
-        'nucleoli_circularity', 'nucleoli_cv', 'nucleoli_skew',
-        'coi2_partition_coeff', 'coi1_partition_coeff',
-        'nucleus_std', 'nucleus_cv', 'nucleus_skew'
-    ]
-
-    # --- data trimming and saving ---
     cols_to_drop = [col for col in features.columns if '_coords' in col]
     features = features.drop(columns=cols_to_drop)
     features.to_csv(f'{output_folder}nucleoli_features.csv', index=False)
