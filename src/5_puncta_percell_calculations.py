@@ -1,240 +1,229 @@
 import os
-import numpy as np
+import re
 import pandas as pd
-from scipy import stats
-import functools
-import importlib.util
-import sys
+import seaborn as sns
+import matplotlib.pyplot as plt
 from loguru import logger
 
-# special import, path to script
-puncta_ana_path = 'punctalyze/src/4_puncta_detection.py'
+logger.info("import ok")
 
-# load the module dynamically due to annoying file name
-spec = importlib.util.spec_from_file_location('puncta_detection', puncta_ana_path)
-puncta_detection_utils = importlib.util.module_from_spec(spec)
-sys.modules['puncta_detection_utils'] = puncta_detection_utils
-spec.loader.exec_module(puncta_detection_utils)
-aggregate_features_by_group = puncta_detection_utils.aggregate_features_by_group
+plt.rcParams.update({"font.size": 14})
+sns.set_palette("Paired")
 
-logger.info('import ok')
+input_folder = "results/summary_calculations/"
+output_folder = "results/plotting/"
+os.makedirs(output_folder, exist_ok=True)
 
-# configuration
-input_folder = 'results/summary_calculations/'
-output_folder = 'results/summary_calculations/'
+INPUT_CSV = os.path.join(input_folder, "nucleoli_features.csv")
+PLOT_DIR = os.path.join(output_folder, "pernucleus_by_condition_allfeatures")
+os.makedirs(PLOT_DIR, exist_ok=True)
 
 
-def calculate_cell_features(df):
+def normalize_condition_from_image_name(image_name: str) -> str:
+    base = os.path.splitext(os.path.basename(str(image_name)))[0]
+    return base.split("-")[0].strip().upper()
+
+
+def sanitize_filename(s: str) -> str:
+    s = str(s).strip()
+    s = re.sub(r"[^\w\-_\. ]", "_", s)
+    s = s.replace(" ", "_")
+    return s[:180]
+
+
+def load_object_level(input_csv):
+    df = pd.read_csv(input_csv)
+
+    if "image_name" not in df.columns:
+        raise ValueError("Expected an 'image_name' column in nucleoli_features.csv.")
+    if "nucleus_number" not in df.columns:
+        raise ValueError("Expected a 'nucleus_number' column in nucleoli_features.csv.")
+
+    df["condition"] = df["image_name"].apply(normalize_condition_from_image_name)
+    df["condition"] = df["condition"].astype(str).str.strip()
+
+    return df
+
+
+def aggregate_to_per_nucleus(df):
     """
-    Calculate summarized features per cell from object-level features.
-
-    IMPORTANT: This function is now robust to whatever columns exist in your
-    puncta_features.csv, so newly-added metrics (Hu moments, extent, etc.)
-    will automatically be included in the per-cell summary + downstream CSVs.
+    Collapse object-level nucleoli rows into one row per nucleus.
+    If 1 nucleus = 1 cell in your system, this is effectively per-cell.
     """
+    group_cols = ["image_name", "nucleus_number", "condition"]
 
-    group_cols = ['image_name', 'cell_number']
-
-    # -------------------------
-    # Helper: safe aggregations
-    # -------------------------
-    def _safe_cols(cols):
-        return [c for c in cols if c in df.columns]
-
-    def _mean(cols):
-        return {c: 'mean' for c in _safe_cols(cols)}
-
-    # -------------------------
-    # Core aggregations you had
-    # -------------------------
-    agg_map = {}
-    agg_map.update(_mean([
-        'puncta_minor_axis_length',
-        'puncta_major_axis_length',
-        'puncta_aspect_ratio',
-        'puncta_eccentricity',
-        'puncta_cv',
-        'puncta_skew',
-        'coi2_partition_coeff',
-        'coi1_partition_coeff',
-        'cell_std',
-        'cell_cv',
-        'cell_skew',
-        'cell_coi1_intensity_mean',
-        'puncta_intensity_mean'
-    ]))
-
-    # area is special: mean + sum + count
-    if 'puncta_area' in df.columns:
-        agg_map['puncta_area'] = ['mean', 'sum', 'count']
-
-    # cell_size usually constant per cell; keep mean
-    if 'cell_size' in df.columns:
-        agg_map['cell_size'] = 'mean'
-
-    # -------------------------
-    # NEW: include additional metrics if present
-    # (these match what we added in the nucleoli/puncta enhancements)
-    # -------------------------
-    # geometry / shape
-    agg_map.update(_mean([
-        'puncta_orientation',
-        'puncta_solidity',
-        'puncta_convex_area',
-        'puncta_extent',
-        'puncta_bbox_area',
-        'puncta_equiv_diameter',
-        'puncta_compactness',
-        'puncta_perimeter_crofton',
-        'puncta_perimeter_ratio',
-        'puncta_circularity',
-        'puncta_area_fraction_of_cell',      # if you ever compute this upstream
-    ]))
-
-    # Hu moments (raw + log variants + summary norm)
-    # These are dynamically detected so you don't have to remember names.
-    hu_like_cols = [c for c in df.columns if c.startswith('puncta_moments_hu-')]
-    hu_log_like_cols = [c for c in df.columns if c.startswith('puncta_moments_hu-') and c.endswith('_log')]
-    if 'puncta_hu_log_norm' in df.columns:
-        agg_map['puncta_hu_log_norm'] = 'mean'
-    # include raw hu and log hu if present
-    agg_map.update(_mean(hu_like_cols))
-    agg_map.update(_mean(hu_log_like_cols))
-
-    # intensity distribution / robust metrics
-    agg_map.update(_mean([
-        'puncta_intensity_sum',
-        'puncta_p10',
-        'puncta_p50',
-        'puncta_p90',
-        'puncta_iqr',
-        'puncta_robust_range',
-        'puncta_mass_coi1',  # if you add area*mean intensity upstream
-    ]))
-
-    # ---------------------------------------
-    # Run aggregation + flatten column names
-    # ---------------------------------------
-    agg_df = df.groupby(group_cols).agg(agg_map)
-
-    agg_df.columns = [
-        '_'.join(col).strip() if isinstance(col, tuple) else str(col)
-        for col in agg_df.columns.values
+    # columns that are already nucleus-level in the raw object table
+    first_cols = [
+        c for c in [
+            "nucleus_size",
+            "nucleus_std",
+            "nucleus_cv",
+            "nucleus_skew",
+            "nucleus_coi1_intensity_mean",
+            "nucleus_coi2_intensity_mean",
+            "segmentation_channel_idx",
+            "primary_measure_channel_idx",
+            "secondary_measure_channel_idx",
+            "segmentation_channel_name",
+            "primary_measure_channel_name",
+            "secondary_measure_channel_name",
+        ]
+        if c in df.columns
     ]
-    agg_df = agg_df.reset_index()
 
-    # ---------------------------------------
-    # Derived per-cell metrics (only if able)
-    # ---------------------------------------
-    # puncta_area_proportion (% of cell area)
-    if ('puncta_area_sum' in agg_df.columns) and ('cell_size_mean' in agg_df.columns):
-        agg_df['puncta_area_proportion'] = (agg_df['puncta_area_sum'] / (agg_df['cell_size_mean'] + 1e-9)) * 100
-    else:
-        agg_df['puncta_area_proportion'] = np.nan
+    # nucleolus-level features: mean per nucleus
+    mean_cols = [
+        c for c in [
+            "nucleoli_area",
+            "nucleoli_eccentricity",
+            "nucleoli_aspect_ratio",
+            "nucleoli_circularity",
+            "nucleoli_compactness",
+            "nucleoli_equiv_diameter",
+            "nucleoli_cv",
+            "nucleoli_skew",
+            "nucleoli_intensity_mean",
+            "nucleoli_intensity_mean_in_coi2",
+            "coi2_partition_coeff",
+            "coi1_partition_coeff",
+            "nucleoli_area_fraction_of_nucleus",
+            "nucleoli_enrichment_coi1",
+            "nucleoli_mass_coi1",
+        ]
+        if c in df.columns
+    ]
 
-    # ---------------------------------------
-    # Rename a few key columns for continuity
-    # (keep everything else as-is so new cols remain)
-    # ---------------------------------------
-    rename_map = {
-        'puncta_minor_axis_length_mean': 'puncta_mean_minor_axis',
-        'puncta_major_axis_length_mean': 'puncta_mean_major_axis',
-        'puncta_aspect_ratio_mean': 'puncta_mean_aspect_ratio',
-        'puncta_area_mean': 'mean_puncta_area',
-        'puncta_area_count': 'puncta_count',
-        'puncta_eccentricity_mean': 'avg_eccentricity',
-        'puncta_cv_mean': 'puncta_cv_mean',
-        'puncta_skew_mean': 'puncta_skew_mean',
-        'coi2_partition_coeff_mean': 'coi2_partition_coeff',
-        'coi1_partition_coeff_mean': 'coi1_partition_coeff',
-        'cell_std_mean': 'cell_std',
-        'cell_cv_mean': 'cell_cv',
-        'cell_skew_mean': 'cell_skew',
-        'cell_coi1_intensity_mean_mean': 'cell_coi1_intensity_mean',
-        'puncta_intensity_mean_mean': 'puncta_intensity_mean',
-        'cell_size_mean': 'cell_size',
+    agg_dict = {c: "first" for c in first_cols}
+    agg_dict.update({c: "mean" for c in mean_cols})
+
+    per_nucleus = df.groupby(group_cols, as_index=False).agg(agg_dict)
+
+    # number of nucleoli per nucleus
+    counts = (
+        df.groupby(group_cols)
+        .size()
+        .reset_index(name="n_nucleoli")
+    )
+    per_nucleus = per_nucleus.merge(counts, on=group_cols, how="left")
+
+    # extra summaries for biologically useful per-cell/per-nucleus interpretation
+    summary_specs = {
+        "nucleoli_area": ["sum", "median", "max", "std"],
+        "nucleoli_intensity_mean": ["median", "max"],
+        "nucleoli_intensity_mean_in_coi2": ["median", "max"],
+        "nucleoli_mass_coi1": ["sum", "median", "max"],
+        "nucleoli_cv": ["median", "max"],
+        "nucleoli_skew": ["median", "max"],
     }
-    agg_df = agg_df.rename(columns={k: v for k, v in rename_map.items() if k in agg_df.columns})
 
-    return agg_df
+    for col, funcs in summary_specs.items():
+        if col not in df.columns:
+            continue
+
+        tmp = (
+            df.groupby(group_cols)[col]
+            .agg(funcs)
+            .reset_index()
+        )
+
+        rename_map = {}
+        for f in funcs:
+            if f == "sum":
+                rename_map[f] = f"{col}_sum"
+            elif f == "median":
+                rename_map[f] = f"{col}_median"
+            elif f == "max":
+                rename_map[f] = f"{col}_max"
+            elif f == "std":
+                rename_map[f] = f"{col}_sd"
+            else:
+                rename_map[f] = f"{col}_{f}"
+
+        tmp = tmp.rename(columns=rename_map)
+        per_nucleus = per_nucleus.merge(tmp, on=group_cols, how="left")
+
+    return per_nucleus
 
 
-def save_dataframes(df, features, group_cols=['condition', 'tag', 'rep']):
-    # Save raw summary per cell
-    df.to_csv(f'{output_folder}percell_puncta_features.csv', index=False)
+def get_all_numeric_features(df, meta_cols=None):
+    if meta_cols is None:
+        meta_cols = set()
+    numeric = df.select_dtypes(include="number").columns.tolist()
+    numeric = [c for c in numeric if c not in meta_cols]
+    numeric = [c for c in numeric if "coords" not in c.lower()]
+    return numeric
 
-    # Average by biological replicate using the aggregate_features_by_group function
-    rep_df = aggregate_features_by_group(df, group_cols, features)
-    rep_df.to_csv(f'{output_folder}percell_puncta_features_reps.csv', index=False)
 
-    # Normalize to cell_coi1_intensity_mean (only normalize numeric feature columns)
-    df_norm = df.copy()
-    denom = 'cell_coi1_intensity_mean'
-    if denom in df_norm.columns:
-        for col in features:
-            if col == denom:
+def plot_feature_grid(df, features, save_dir, order=None, ncols=2, nrows=3):
+    """
+    Save plots as multiple PNG pages, each with nrows x ncols subplots.
+    """
+    per_page = ncols * nrows
+    total_pages = (len(features) + per_page - 1) // per_page
+
+    for page_idx in range(total_pages):
+        start = page_idx * per_page
+        subset = features[start:start + per_page]
+
+        fig, axes = plt.subplots(nrows=nrows, ncols=ncols, figsize=(12, 14))
+        axes = axes.flatten()
+
+        for j, feat in enumerate(subset):
+            ax = axes[j]
+
+            if feat not in df.columns or df[feat].notna().sum() == 0:
+                ax.axis("off")
                 continue
-            if pd.api.types.is_numeric_dtype(df_norm[col]):
-                df_norm[col] = df_norm[col] / (df_norm[denom] + 1e-9)
 
-    df_norm.to_csv(f'{output_folder}percell_puncta_features_normalized.csv', index=False)
+            sns.violinplot(
+                data=df, x="condition", y=feat,
+                order=order, inner=None, color="gray", ax=ax, zorder=1
+            )
+            sns.stripplot(
+                data=df, x="condition", y=feat,
+                order=order, color="black", alpha=0.45,
+                size=4, jitter=0.25, ax=ax, zorder=2
+            )
 
-    # Average normalized data by biological replicate
-    rep_norm_df = aggregate_features_by_group(df_norm, group_cols, features)
-    rep_norm_df.to_csv(f'{output_folder}percell_puncta_features_normalized_reps.csv', index=False)
+            ax.set_title(feat)
+            ax.set_xlabel("")
+            ax.tick_params(axis="x", rotation=45)
+            sns.despine(ax=ax)
+
+        for k in range(len(subset), per_page):
+            axes[k].axis("off")
+
+        fig.tight_layout()
+
+        out = os.path.join(save_dir, f"feature_grid_page_{page_idx+1}_of_{total_pages}.png")
+        fig.savefig(out, dpi=300, bbox_inches="tight", pad_inches=0.1)
+        plt.close(fig)
 
 
-if __name__ == '__main__':
-    # Load object-level feature information
-    feature_information = pd.read_csv(f'{input_folder}puncta_features.csv')
+if __name__ == "__main__":
+    logger.info(f"Loading object-level CSV: {INPUT_CSV}")
+    df_obj = load_object_level(INPUT_CSV)
 
-    # Calculate summarized features per cell
-    summary = calculate_cell_features(feature_information)
+    logger.info("Aggregating to one row per nucleus...")
+    df = aggregate_to_per_nucleus(df_obj)
 
-    # Add metadata columns
-    summary['tag'] = ['EYFP' for _ in range(len(summary))]
-    summary['condition'] = summary['image_name'].astype(str).str.split('-').str[0]
-    summary['rep'] = summary['image_name'].astype(str).str.split('-').str[-2]
+    per_nucleus_csv = os.path.join(input_folder, "pernucleus_all_features.csv")
+    df.to_csv(per_nucleus_csv, index=False)
+    logger.info(f"Saved per-nucleus CSV -> {per_nucleus_csv}")
 
-    # ----------------------------
-    # IMPORTANT CHANGE:
-    # Build the feature list automatically so it includes ALL newly added metrics.
-    # Exclude ID/metadata columns and any coords columns.
-    # ----------------------------
-    meta_cols = {'image_name', 'cell_number', 'condition', 'tag', 'rep'}
-    features = [
-        c for c in summary.columns
-        if (c not in meta_cols) and ('_coords' not in c)
-    ]
+    order = sorted(df["condition"].dropna().unique().tolist())
+    logger.info(f"Conditions after fix: {order}")
 
-    # Optional: keep your preferred order at the front if present
-    preferred_front = [
-        'cell_size',
-        'mean_puncta_area',
-        'puncta_area_proportion',
-        'puncta_count',
-        'puncta_mean_minor_axis',
-        'puncta_mean_major_axis',
-        'puncta_mean_aspect_ratio',
-        'avg_eccentricity',
-        'puncta_cv_mean',
-        'puncta_skew_mean',
-        'coi2_partition_coeff',
-        'coi1_partition_coeff',
-        'cell_std',
-        'cell_cv',
-        'cell_skew',
-        'cell_coi1_intensity_mean',
-        'puncta_intensity_mean',
-    ]
-    front = [c for c in preferred_front if c in features]
-    rest = [c for c in features if c not in front]
-    features = front + rest
+    inv = os.path.join(PLOT_DIR, "columns_in_pernucleus_all_features.txt")
+    with open(inv, "w") as f:
+        for c in df.columns:
+            f.write(c + "\n")
+    logger.info(f"Wrote column inventory -> {inv}")
 
-    # # remove outliers based on z-score (disabled by default)
-    # summary = summary[(np.abs(stats.zscore(summary[front])) < 3).all(axis=1)]
+    meta_cols = {"image_name", "nucleus_number", "condition"}
+    features = get_all_numeric_features(df, meta_cols=meta_cols)
 
-    # Save dataframes (raw, averaged, normalized, normalized averaged)
-    save_dataframes(summary, features)
+    logger.info(f"Found {len(features)} numeric features to plot.")
+    plot_feature_grid(df, features, PLOT_DIR, order=order, ncols=2, nrows=3)
 
-    logger.info('saved puncta feature averaged-per-cell dataframes')
+    logger.info(f"Done. Plots saved in: {PLOT_DIR}")
