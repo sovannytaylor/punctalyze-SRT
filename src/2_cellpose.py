@@ -141,9 +141,9 @@ if __name__ == '__main__':
     # brightened = [np.clip(channel*5, 0, 65535).astype(np.uint16) for channel in imgs_cp] # assumes 16-bit images
 
     # ---------------- apply cellpose ----------------
-    masks, flows, styles = apply_cellpose(imgs_cp, niter=2000, big_images=True)
+    masks, flows, styles = apply_cellpose(imgs_cp, niter=2000, diameter= 200, big_images=True)
     # check the masks with visualisation, else you can skip this step
-    visualise_cell_pose(imgs_cp, masks, flows, big_images=True)
+    visualise_cell_pose(imgs_cp[:5], masks, flows, big_images=True)
 
     # ---------------- save masks ----------------
     np.save(f'{output_folder}cellpose_cellmasks.npy', masks)
