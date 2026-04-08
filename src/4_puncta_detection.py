@@ -56,11 +56,11 @@ NUC_SMOOTH_SIGMA = 2.0        # stronger smoothing to suppress texture
 THR_METHOD = "otsu"           # try otsu first; can switch back to "mad"
 THR_K = 2.5                   # only used if THR_METHOD="mad"
 MIN_NUCLEOLI_SIZE = 250       # raise if still getting junk
-MAX_NUCLEOLI_SIZE = 5000
+MAX_NUCLEOLI_SIZE = 8000 
 FILL_HOLES = True
 
 # morphology for joining fragmented nucleolar regions
-CLOSING_RADIUS = 3
+CLOSING_RADIUS = 2
 OPENING_RADIUS = 0            # set to 1 only if you have obvious salt noise
 
 # keep off for now
