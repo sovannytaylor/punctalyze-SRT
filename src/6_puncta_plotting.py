@@ -45,7 +45,7 @@ CONDITION_MAP = {
 
 # optional manual order after relabeling
 # set to None to auto-sort alphabetically
-CONDITION_ORDER = None
+CONDITION_ORDER = ["VC-LCL-ctrl","0161-pseudo-ctrl","020-experimental"]
 # example:
 # CONDITION_ORDER = ["control", "drug_1", "drug_2"]
 
@@ -66,7 +66,7 @@ P_ADJ_METHOD = "fdr_bh"
 MAX_PAIRS_TO_SHOW = 3
 
 # whether to hide non-significant labels
-HIDE_NS = True
+HIDE_NS = False
 
 # minimum n per condition required to run a test
 MIN_N_PER_GROUP = 2
@@ -88,6 +88,21 @@ FEATURE_ALLOWLIST = [
     # "nucleoli_area_median",
     # "nucleoli_intensity_mean",
 ]
+
+# ----------------------------
+# PLOT STYLE CONFIG
+# ----------------------------
+# choose: "violin" or "box"
+PLOT_TYPE = "box"
+
+# whether to overlay individual points
+SHOW_POINTS = True
+POINT_SIZE = 5
+POINT_ALPHA = 0.45
+POINT_JITTER = 0.25
+
+# boxplot-specific
+SHOW_OUTLIERS = False
 
 # ----------------------------
 # HELPERS
@@ -292,16 +307,46 @@ def plot_feature_by_condition(df, feature, save_dir, order=None):
 
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    sns.violinplot(
-        data=df, x='condition', y=feature,
-        order=order, inner=None, color='gray', ax=ax, zorder=1
-    )
-    sns.stripplot(
-        data=df, x='condition', y=feature,
-        order=order, color='black', alpha=0.45,
-        size=5, jitter=0.25, ax=ax, zorder=2
-    )
+    # ----------------------------
+    # PLOT TYPE SWITCH
+    # ----------------------------
+    if PLOT_TYPE == "violin":
+        sns.violinplot(
+            data=df, x='condition', y=feature,
+            order=order,
+            inner=None,
+            color='gray',
+            ax=ax,
+            zorder=1
+        )
 
+    elif PLOT_TYPE == "box":
+        sns.boxplot(
+            data=df, x='condition', y=feature,
+            order=order,
+            showfliers=SHOW_OUTLIERS,
+            color='lightgray',
+            ax=ax,
+            zorder=1
+        )
+
+    else:
+        raise ValueError("PLOT_TYPE must be 'violin' or 'box'")
+
+    # ----------------------------
+    # OPTIONAL POINTS OVERLAY
+    # ----------------------------
+    if SHOW_POINTS:
+        sns.stripplot(
+            data=df, x='condition', y=feature,
+            order=order,
+            color='black',
+            alpha=POINT_ALPHA,
+            size=POINT_SIZE,
+            jitter=POINT_JITTER,
+            ax=ax,
+            zorder=2
+        )
     ax.set_title(feature)
     ax.set_xlabel('')
     ax.tick_params(axis='x', rotation=45)
@@ -405,3 +450,159 @@ if __name__ == '__main__':
     plot_all_features_by_condition(df, features, PLOT_DIR, order=order)
 
     logger.info(f'Done. Plots saved in: {PLOT_DIR}')
+
+
+
+#additional plotting 
+
+# =========================
+# QUICK CIRCULARITY CLEAN + PLOT
+# =========================
+
+# =========================
+# QUICK CIRCULARITY  & nucleoli area CLEAN + PLOT + STATS
+# =========================
+
+feat = "nucleoli_skew_median"
+
+if feat in df.columns:
+    df_circ = df.copy()
+
+    # --- hard filter (always)
+    df_circ = df_circ[(df_circ[feat] >= 0) & (df_circ[feat] <= 1)]
+
+    # --- IQR filter
+    q1 = df_circ[feat].quantile(0.25)
+    q3 = df_circ[feat].quantile(0.75)
+    iqr = q3 - q1
+
+    lower = q1 - 1.5 * iqr
+    upper = q3 + 1.5 * iqr
+
+    df_circ = df_circ[(df_circ[feat] >= lower) & (df_circ[feat] <= upper)]
+
+    print(f"{feat}: {len(df)} → {len(df_circ)} after filtering")
+
+    # --- plot
+    fig, ax = plt.subplots(figsize=(8, 5))
+
+    sns.boxplot(
+    data=df_circ, x="condition", y=feat,
+    order=order,
+    color="lightgray",
+    showfliers=False,   # hides outlier dots (since you already filtered)
+    ax=ax,
+    zorder=1
+    )
+
+    sns.stripplot(
+        data=df_circ, x="condition", y=feat,
+        order=order, color="black", alpha=0.45,
+        size=5, jitter=0.25, ax=ax, zorder=2
+    )
+
+    # --- recompute stats on filtered data
+    pairwise_df = run_pairwise_stats(
+        df=df_circ,
+        feature=feat,
+        order=order,
+        condition_col="condition",
+        test=STAT_TEST,
+        min_n=MIN_N_PER_GROUP
+    )
+
+    # --- draw stats
+    add_pairwise_annotations(
+        ax=ax,
+        pairwise_df=pairwise_df,
+        order=order,
+        y_values=df_circ[feat].dropna().values
+    )
+
+    ax.set_title(f"{feat} (outliers removed)")
+    ax.set_xlabel("")
+    ax.tick_params(axis="x", rotation=45)
+    sns.despine(ax=ax)
+
+    fig.tight_layout()
+
+    out = os.path.join(PLOT_DIR, f"{feat}_filtered_with_stats.png")
+    fig.savefig(out, dpi=300, bbox_inches="tight", pad_inches=0.1)
+    plt.close(fig)
+
+    print(f"Saved filtered plot with stats -> {out}")
+
+    # --- also save the stats table for this feature
+    stats_out = os.path.join(PLOT_DIR, f"{feat}_filtered_stats.csv")
+    pairwise_df.to_csv(stats_out, index=False)
+    print(f"Saved stats -> {stats_out}")
+
+else:
+    print(f"{feat} not found in dataframe")
+
+# just want to do ylim 
+feat = "nucleoli_skew_median"
+
+if feat in df.columns:
+    df_plot = df.copy()  # no filtering
+
+    print(f"{feat}: using full dataset n={len(df_plot)}")
+
+    # --- plot
+    fig, ax = plt.subplots(figsize=(8, 5))
+
+    sns.boxplot(
+        data=df_plot, x="condition", y=feat,
+        order=order,
+        color="lightgray",
+        showfliers=False,   # purely visual, data still intact
+        ax=ax,
+        zorder=1
+    )
+
+    sns.stripplot(
+        data=df_plot, x="condition", y=feat,
+        order=order, color="black", alpha=0.45,
+        size=5, jitter=0.25, ax=ax, zorder=2
+    )
+
+    # --- stats on FULL data
+    pairwise_df = run_pairwise_stats(
+        df=df_plot,
+        feature=feat,
+        order=order,
+        condition_col="condition",
+        test=STAT_TEST,
+        min_n=MIN_N_PER_GROUP
+    )
+
+    add_pairwise_annotations(
+        ax=ax,
+        pairwise_df=pairwise_df,
+        order=order,
+        y_values=df_plot[feat].dropna().values
+    )
+
+    # ✅ THIS IS THE ONLY THING YOU WANTED
+    ax.set_ylim(0, 30)
+
+    ax.set_title(f"{feat} (ylim capped)")
+    ax.set_xlabel("")
+    ax.tick_params(axis="x", rotation=45)
+    sns.despine(ax=ax)
+
+    fig.tight_layout()
+
+    out = os.path.join(PLOT_DIR, f"{feat}_ylim_capped.png")
+    fig.savefig(out, dpi=300, bbox_inches="tight", pad_inches=0.1)
+    plt.close(fig)
+
+    print(f"Saved plot -> {out}")
+
+    # save stats
+    stats_out = os.path.join(PLOT_DIR, f"{feat}_stats.csv")
+    pairwise_df.to_csv(stats_out, index=False)
+    print(f"Saved stats -> {stats_out}")
+
+else:
+    print(f"{feat} not found in dataframe")
