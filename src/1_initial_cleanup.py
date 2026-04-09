@@ -16,8 +16,8 @@ import bioio_nd2
 logger.info('import ok')
 
 # configuration
-input_path = r"P:\Sophie\uptake_project\Figure6_conservation\KILL-CURVES\scenes\26037_naeg-12hr"
-output_folder = '26037_results/initial_cleanup/'
+input_path = r"P:\Sophie\uptake_project\figure_2_LDLR\hepg2_wt_ko_oe-LDLR"
+output_folder = r"C:/Users/u244278/OneDrive - Baylor College of Medicine/Documents/python_projects/ANA_26039_LDLR_HEPG2-uptake/results/initial_cleanup"
 image_extensions = ['.czi', '.tif', '.tiff', '.lif', '.nd2']
 
 
@@ -188,49 +188,13 @@ def image_converter(image_path, output_folder, tiff=False, MIP=False, array=True
 
 if __name__ == '__main__':
     
-    # --------------- dictionary of sample names ---------------
-    name_dict = {
-        'B2-B2': 'jetprime_eGFP-co-mCherry_LIP5',
-        'B3-B3': 'jetprime_FREE1-co-mCherry_LIP5',
-        'B4-B4': 'jetprime_FLOE2-co-mCherry_LIP5',
-        'B5-B5': 'jetprime_FLOE3-co-mCherry_LIP5',
-        'B6-B6': 'jetprime_SKD1-co-mCherry_LIP5',
-        'B7-B7': 'jetprime_ISTL1-co-mCherry_LIP5',
-        'B8-B8': 'jetprime_mCherry_LIP5',
-        'B9-B9': 'jetprime_noDNA',
-        'C2-C2': 'jetprime_eGFP-co-mCherry_LIP5',
-        'C3-C3': 'jetprime_FREE1-co-mCherry_LIP5',
-        'C4-C4': 'jetprime_FLOE2-co-mCherry_LIP5',
-        'C5-C5': 'jetprime_FLOE3-co-mCherry_LIP5',
-        'C6-C6': 'jetprime_SKD1-co-mCherry_LIP5',
-        'C7-C7': 'jetprime_ISTL1-co-mCherry_LIP5',
-        'C8-C8': 'jetprime_mCherry_LIP5',
-        'C9-C9': 'jetprime_noDNA',
-        'E2-E2': 'lipo_eGFP-co-mCherry_LIP5',
-        'E3-E3': 'lipo_FREE1-co-mCherry_LIP5',
-        'E4-E4': 'lipo_FLOE2-co-mCherry_LIP5',
-        'E5-E5': 'lipo_FLOE3-co-mCherry_LIP5',
-        'E6-E6': 'lipo_SKD1-co-mCherry_LIP5',
-        'E7-E7': 'lipo_ISTL1-co-mCherry_LIP5',
-        'E8-E8': 'lipo_mCherry_LIP5',
-        'E9-E9': 'lipo_noDNA',
-        'F2-F2': 'lipo_eGFP-co-mCherry_LIP5',
-        'F3-F3': 'lipo_FREE1-co-mCherry_LIP5',
-        'F4-F4': 'lipo_FLOE2-co-mCherry_LIP5',
-        'F5-F5': 'lipo_FLOE3-co-mCherry_LIP5',
-        'F6-F6': 'lipo_SKD1-co-mCherry_LIP5',
-        'F7-F7': 'lipo_ISTL1-co-mCherry_LIP5',
-        'F8-F8': 'lipo_mCherry_LIP5',
-        'F9-F9': 'lipo_noDNA'
-    }
-
-    # --------------- initalize file_list ---------------
-    if input_path == 'raw_data/':
+       # --------------- initalize file_list ---------------
+    if input_path == r"P:\Sophie\uptake_project\figure_2_LDLR\hepg2_wt_ko_oe-LDLR":
         flat_file_list = [input_path + filename for filename in os.listdir(input_path) if any(sub in filename for sub in image_extensions)]
 
     else:
         # find subdirectories of interest
-        experiments = ['240509-Processed']
+        experiments = []
         # if you want all images from all subdirectories in file path, set experiments to 'walk_list'
         walk_list = [x[0] for x in os.walk(input_path)]
         walk_list = [item for item in walk_list if any(x in item for x in experiments)]
@@ -244,7 +208,7 @@ if __name__ == '__main__':
         flat_file_list = [item for sublist in file_list for item in sublist if any(sub in item for sub in image_extensions)]
 
     # remove images that do not require analysis (e.g., qualitative controls)
-    do_not_quantitate = ['_no-', 'noDNA', 'UT'] 
+    do_not_quantitate = ['2X'] 
     image_names = [filename for filename in flat_file_list if not any(word in filename for word in do_not_quantitate)]
 
     # remove duplicates
