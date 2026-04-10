@@ -139,11 +139,19 @@ if __name__ == '__main__':
     # other packages to preprocess images and improve segmentation if needed
     # gaussian_blur = [filters.gaussian(image, sigma=1, multichannel=True) for image in imgs_cp]
     # brightened = [np.clip(channel*5, 0, 65535).astype(np.uint16) for channel in imgs_cp] # assumes 16-bit images
+    puncta_blur = [
+        np.stack([
+            (np.log1p(filters.gaussian(ch.astype(np.float32), sigma=1, preserve_range=True)) /
+            np.log1p(filters.gaussian(ch.astype(np.float32), sigma=1, preserve_range=True).max()) * 65535).astype(np.uint16)
+            for ch in img
+        ], axis=0)
+        for img in imgs_cp
+    ] #use if youre trying to do cytoplasmic marker from a puncta only channel - will blur the puncta first and expand it 
 
     # ---------------- apply cellpose ----------------
-    masks, flows, styles = apply_cellpose(imgs_cp, niter=2000, diameter=200, big_images=True)
+    masks, flows, styles = apply_cellpose(puncta_blur, niter=2000, diameter=200, big_images=True)
     # check the masks with visualisation, else you can skip this step
-    visualise_cell_pose(imgs_cp[:5], masks, flows, big_images=True)
+    visualise_cell_pose(puncta_blur[:7], masks, flows, big_images=True)
 
     # ---------------- save masks ----------------
     np.save(f'{output_folder}cellpose_cellmasks.npy', masks)
