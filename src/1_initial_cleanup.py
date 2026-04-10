@@ -17,8 +17,8 @@ logger.info('import ok')
 # -------------------
 # configuration
 # -------------------
-input_path = r"P:\Sophie\lifang_collab\analysis_for_sophie\Nopp140-488 Fibrilarin-546"
-output_folder = r'C:\Users\u244278\OneDrive - Baylor College of Medicine\Documents\python_projects\ANA_021926_LL_NOP\results'
+input_path = r"P:\Sophie\uptake_project\Figure4_ldl-colocalization-interaction\Lipoproteins\26018_LDL-PEPTIDE-ITERATIVE\26018_python\26018ABC_python"
+output_folder = r"C:\Users\u244278\OneDrive - Baylor College of Medicine\Documents\python_projects\ANA_26018_LDLR-ldl-peptide-colocal\results\initial_cleanup"
 image_extensions = ['.czi', '.tif', '.tiff', '.lif', '.nd2']
 
 
@@ -67,7 +67,7 @@ def image_converter(image_path, output_folder, tiff=False, MIP=False, array=True
 
     # make more human readable name
     short_name = os.path.splitext(os.path.basename(image_path))[0]
-    short_name = short_name.replace(" ", "-")
+
 
     if tiff:
         OmeTiffWriter.save(image, os.path.join(output_folder, f"{short_name}.tif"))
