@@ -106,9 +106,10 @@ if __name__ == '__main__':
 
         output_file = os.path.join(output_folder, f"{short_name}.npy")
 
-        # ⛔ skip if already processed
+        #skip if already processed
         if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
             logger.info(f"Skipping already processed: {short_name}")
             continue
 
         image_converter(fp, output_folder=output_folder, tiff=False, MIP=False, array=True)
+        logger.info('initial_cleanup_complete')
