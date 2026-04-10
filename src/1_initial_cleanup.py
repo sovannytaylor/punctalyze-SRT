@@ -100,6 +100,15 @@ if __name__ == '__main__':
 
     # --------------- collect image names and convert ---------------
     for fp in image_names:
-        image_converter(fp, output_folder=output_folder, tiff=False, MIP=False, array=True)
+        
+        short_name = os.path.splitext(os.path.basename(fp))[0]
+        short_name = short_name.replace(" ", "-")
 
-    logger.info('initial cleanup complete :-)')
+        output_file = os.path.join(output_folder, f"{short_name}.npy")
+
+        # ⛔ skip if already processed
+        if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
+            logger.info(f"Skipping already processed: {short_name}")
+            continue
+
+        image_converter(fp, output_folder=output_folder, tiff=False, MIP=False, array=True)
