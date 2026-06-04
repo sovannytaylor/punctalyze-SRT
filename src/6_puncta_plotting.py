@@ -1,18 +1,16 @@
 import os
+import math
 import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
-from itertools import combinations
 from statannotations.Annotator import Annotator
 from loguru import logger
 
 logger.info('import ok')
 
-# plotting config
 plt.rcParams.update({'font.size': 14})
 sns.set_palette('Paired')
 
-# configuration
 input_folder = 'results/summary_calculations/'
 output_folder = 'results/plotting/'
 
@@ -22,145 +20,275 @@ os.makedirs(output_folder, exist_ok=True)
 def load_summary_data(input_folder):
     return {
         'puncta_features': pd.read_csv(f'{input_folder}puncta_features.csv'),
-        'puncta_features_reps': pd.read_csv(f'{input_folder}puncta_features_reps.csv'),
-        'puncta_features_normalized': pd.read_csv(f'{input_folder}puncta_features_normalized.csv'),
-        'puncta_features_normalized_reps': pd.read_csv(f'{input_folder}puncta_features_normalized_reps.csv'),
         'percell': pd.read_csv(f'{input_folder}percell_puncta_features.csv'),
-        'percell_reps': pd.read_csv(f'{input_folder}percell_puncta_features_reps.csv'),
-        'percell_norm': pd.read_csv(f'{input_folder}percell_puncta_features_normalized.csv'),
-        'percell_norm_reps': pd.read_csv(f'{input_folder}percell_puncta_features_normalized_reps.csv')
+        'percell_reps': pd.read_csv(f'{input_folder}percell_puncta_features_reps.csv')
     }
 
-# --- Plotting Functions ---
-def plot_stats(data_raw, data_agg, features, title, save_name, x='condition', hue='tag', pairs=None, order=None):
-    fig, axes = plt.subplots(nrows=6, ncols=3, figsize=(20, 30))
+
+def clean_names(dfs):
+    for df in dfs.values():
+
+        if 'cell' in df.columns:
+            df['cell'] = df['cell'].astype(str).str.strip()
+
+            df['cell'] = df['cell'].replace({
+                'OE-EGFP': 'OE',
+                'OE-eGFP': 'OE',
+                'OE-eGFP0': 'OE',
+                'OE-GFP': 'OE',
+            })
+
+        if 'peptide' in df.columns:
+            df['peptide'] = df['peptide'].astype(str).str.strip()
+
+    return dfs
+
+
+def plot_stats(
+    data_raw,
+    data_agg,
+    features,
+    title,
+    save_name,
+    x='peptide',
+    hue='cell',
+    pairs=None,
+    order=None,
+    hue_order=None
+):
+    features = [
+        f for f in features
+        if f in data_raw.columns and f in data_agg.columns
+    ]
+
+    if len(features) == 0:
+        logger.warning(f'No matching features found for {title}')
+        return
+
+    ncols = 3
+    nrows = math.ceil(len(features) / ncols)
+
+    fig, axes = plt.subplots(
+        nrows=nrows,
+        ncols=ncols,
+        figsize=(20, 5 * nrows)
+    )
+
     axes = axes.flatten()
 
-    if hue is None:
-        for i, feature in enumerate(features):
-            ax = axes[i]
-            sns.stripplot(data=data_raw, x=x, y=feature, dodge=True, edgecolor='white',
-                        linewidth=1, size=8, alpha=0.1, order=order, ax=ax, zorder=0)
-            sns.violinplot(data=data_agg, x=x, y=feature, order=order, color='gray', ax=ax, zorder=1)
-            sns.stripplot(data=data_agg, x=x, y=feature, dodge=True, edgecolor='k',
-                        linewidth=1, size=8, order=order, ax=ax, zorder=2)
-            sns.despine()
+    for i, feature in enumerate(features):
+        ax = axes[i]
 
-            if pairs:
-                annotator = Annotator(ax, pairs, data=data_agg, x=x, y=feature, order=order)
-                annotator.configure(test='t-test_ind', verbose=0)
-                annotator.apply_test()
-                annotator.annotate()
-        
-        for ax in axes[len(features):]:
-            ax.axis('off')
+        sns.stripplot(
+            data=data_raw,
+            x=x,
+            y=feature,
+            hue=hue,
+            order=order,
+            hue_order=hue_order,
+            dodge=True,
+            edgecolor='white',
+            linewidth=1,
+            size=5,
+            alpha=0.25,
+            ax=ax,
+            zorder=0
+        )
 
-        fig.suptitle(title, fontsize=18, y=0.99)
-        fig.tight_layout()
-        fig.savefig(os.path.join(output_folder, save_name), bbox_inches='tight', pad_inches=0.1, dpi=300)
-        plt.close(fig)
+        sns.boxplot(
+            data=data_agg,
+            x=x,
+            y=feature,
+            hue=hue,
+            order=order,
+            hue_order=hue_order,
+            dodge=True,
+            showcaps=True,
+            boxprops={'facecolor': 'none'},
+            showfliers=False,
+            whiskerprops={'linewidth': 1},
+            ax=ax,
+            zorder=1
+        )
 
+        sns.stripplot(
+            data=data_agg,
+            x=x,
+            y=feature,
+            hue=hue,
+            order=order,
+            hue_order=hue_order,
+            dodge=True,
+            edgecolor='black',
+            linewidth=1,
+            size=8,
+            ax=ax,
+            zorder=2
+        )
 
-    else:   
-        for i, feature in enumerate(features):
-            ax = axes[i]
-            sns.stripplot(data=data_raw, x=x, y=feature, dodge=True, edgecolor='white',
-                        linewidth=1, size=8, alpha=0.4, hue=hue, order=order, ax=ax)
-            sns.stripplot(data=data_agg, x=x, y=feature, dodge=True, edgecolor='k',
-                        linewidth=1, size=8, hue=hue, order=order, ax=ax)
-            sns.boxplot(data=data_agg, x=x, y=feature, palette=['.9'], hue=hue,
-                        order=order, ax=ax)
+        ax.set_title(feature)
+        ax.tick_params(axis='x', rotation=45)
+        sns.despine(ax=ax)
 
-            ax.legend_.remove()
-            sns.despine()
+        if ax.get_legend() is not None:
+            ax.get_legend().remove()
 
-            if pairs:
-                annotator = Annotator(ax, pairs, data=data_agg, x=x, y=feature, hue=hue, order=order)
+        if pairs:
+            try:
+                annotator = Annotator(
+                    ax,
+                    pairs,
+                    data=data_agg,
+                    x=x,
+                    y=feature,
+                    hue=hue,
+                    order=order,
+                    hue_order=hue_order
+                )
                 annotator.configure(test='Mann-Whitney', verbose=0)
                 annotator.apply_test()
                 annotator.annotate()
+            except Exception as e:
+                logger.warning(f'Stats skipped for {feature}: {e}')
 
-        for ax in axes[len(features):]:
-            ax.axis('off')
+    for ax in axes[len(features):]:
+        ax.axis('off')
 
-        fig.suptitle(title, fontsize=18, y=0.99)
-        handles, labels = ax.get_legend_handles_labels()
-        fig.tight_layout()
-        fig.legend(handles, labels, bbox_to_anchor=(1.1, 1), title=hue)
-        fig.savefig(os.path.join(output_folder, save_name), bbox_inches='tight', pad_inches=0.1, dpi=300)
-        plt.close(fig)
+    handles, labels = axes[0].get_legend_handles_labels()
 
-# TODO find all instances of g3bp/rhm1 and make dynamic
-def plot_partition_coefficients(data_raw, data_agg, save_name, x='tag', hue='condition', order=None):
-    palette = ['#A6CEE3', '#1F78B4', '#F5CB5C']
+    fig.suptitle(title, fontsize=18, y=0.995)
+    fig.tight_layout()
 
-    raw = pd.melt(data_raw, id_vars=['image_name', 'tag', 'condition'],
-                  value_vars=['g3bp_partition_coeff', 'rhm1_partition_coeff'],
-                  var_name='channel', value_name='partition_coeff')
+    if handles and labels:
+        fig.legend(
+            handles[:len(hue_order)] if hue_order else handles,
+            labels[:len(hue_order)] if hue_order else labels,
+            bbox_to_anchor=(1.02, 1),
+            loc='upper left',
+            title=hue
+        )
 
-    agg = pd.melt(data_agg, id_vars=['rep', 'tag', 'condition'],
-                  value_vars=['g3bp_partition_coeff', 'rhm1_partition_coeff'],
-                  var_name='channel', value_name='partition_coeff')
+    fig.savefig(
+        os.path.join(output_folder, save_name),
+        bbox_inches='tight',
+        pad_inches=0.1,
+        dpi=300
+    )
 
-    g = sns.FacetGrid(agg, col='channel', height=4.5, aspect=0.8)
-    g.map_dataframe(sns.boxplot, x=x, y='partition_coeff', palette=['.9'], hue=hue, hue_order=order, zorder=0)
-    g.map_dataframe(sns.stripplot, x=x, y='partition_coeff', dodge=True, edgecolor='k',
-                    linewidth=1, hue=hue, palette=palette, hue_order=order, zorder=2, size=8)
+    plt.close(fig)
 
-    for ax_i, category in enumerate(g.col_names):
-        ax = g.axes.flat[ax_i]
-        subset = raw[raw['channel'] == category]
-        sns.stripplot(data=subset, x=x, y='partition_coeff', dodge=True,
-                      edgecolor='white', linewidth=1, alpha=0.4, hue=hue,
-                      palette=palette, hue_order=order, zorder=1, size=8, ax=ax)
-        ax.get_legend().remove()
-        ax.set_xticklabels(['FLAG-RHM1', 'GFP-RHM1'])
-        ax.set_xlabel('')
+def plot_one_feature(data_raw, data_agg, feature, save_name, order=None, hue_order=None):
+    plt.figure(figsize=(10, 6))
 
-    g.set_titles(col_template='{col_name}')
-    g.tight_layout()
-    g.fig.savefig(os.path.join(output_folder, save_name), bbox_inches='tight', pad_inches=0.1, dpi=300)
-    plt.close(g.fig)
+    ax = sns.stripplot(
+        data=data_raw,
+        x='peptide',
+        y=feature,
+        hue='cell',
+        dodge=True,
+        alpha=0.08,
+        size=3,
+        linewidth=0,
+        order=order,
+        hue_order=hue_order,
+    )
+
+    sns.boxplot(
+        data=data_agg,
+        x='peptide',
+        y=feature,
+        hue='cell',
+        dodge=True,
+        showfliers=False,
+        boxprops={'facecolor': 'none'},
+        linewidth=1.5,
+        order=order,
+        hue_order=hue_order,
+    )
+
+    # sns.stripplot(
+    #     data=data_agg,
+    #     x='peptide',
+    #     y=feature,
+    #     hue='cell',
+    #     dodge=True,
+    #     size=8,
+    #     edgecolor='black',
+    #     linewidth=1,
+    #     order=order,
+    #     hue_order=hue_order,
+    # )
+
+    ax.set_title(feature)
+    ax.tick_params(axis='x', rotation=45)
+    sns.despine()
+
+    handles, labels = ax.get_legend_handles_labels()
+    n = data_agg['cell'].nunique()
+    ax.legend(handles[:n], labels[:n], title='cell', bbox_to_anchor=(1.02, 1), loc='upper left')
+
+    plt.tight_layout()
+    plt.savefig(f'results/plotting/{save_name}', dpi=300, bbox_inches='tight')
+    plt.close()
 
 
 if __name__ == '__main__':
     logger.info('Loading data...')
     dfs = load_summary_data(input_folder)
+    dfs = clean_names(dfs)
 
-    puncta_features = ['puncta_area', 'puncta_eccentricity', 'puncta_aspect_ratio',
-                'puncta_circularity', 'puncta_cv', 'puncta_skew',
-                'coi2_partition_coeff', 'coi1_partition_coeff', 'cell_std',
-                'cell_cv', 'cell_skew']
-
-    percell_features = ['cell_size', 'mean_puncta_area', 'puncta_area_proportion', 'puncta_count',
-            'puncta_mean_minor_axis', 'puncta_mean_major_axis', 'puncta_mean_aspect_ratio','avg_eccentricity',
-            'puncta_cv_mean', 'puncta_skew_mean', 'coi2_partition_coeff', 'coi1_partition_coeff', 'cell_std',
-            'cell_cv', 'cell_skew', 'cell_coi1_intensity_mean']
-
-    # could use combinations function to generate pairs dynamically, but here we define them explicitly
-    conditions = dfs['puncta_features']['condition'].unique().tolist()
-    paired_conditions = combinations(conditions, 2)
-    paired_list = list(paired_conditions)
-    paired_list = [pair for pair in paired_list if 'WT' in pair]  # only compare to WT
-    order = sorted(conditions)
-    # palette = ['#A6CEE3', '#1F78B4', '#F5CB5C']
-    palette = sns.color_palette('tab10', n_colors=len(conditions))
-
-    # prepare plotting configuration as [(title, features, raw_df, reps_df), (etc...)]
-    plotting_configs = [
-        ('per puncta, raw', puncta_features, dfs['puncta_features'], dfs['puncta_features_reps'], 'perpuncta_raw.png'),
-        ('per puncta, normalized', puncta_features, dfs['puncta_features_normalized'], dfs['puncta_features_normalized_reps'], 'perpuncta_normalized.png'),
-        ('per cell, raw', percell_features, dfs['percell'], dfs['percell_reps'], 'percell_raw.png'),
-        ('per cell, normalized', percell_features, dfs['percell_norm'], dfs['percell_norm_reps'], 'percell_normalized.png'),
+    percell_features = [
+        'cell_size',
+        'mean_puncta_area',
+        'puncta_area_proportion',
+        'puncta_count',
+        'puncta_mean_minor_axis',
+        'puncta_mean_major_axis',
+        'puncta_mean_aspect_ratio',
+        'puncta_mean_circularity',
+        'avg_eccentricity',
+        'puncta_cv_mean',
+        'puncta_skew_mean',
+        'cell_std',
+        'cell_cv',
+        'cell_skew',
+        'cell_coi1_intensity_mean',
+        'cell_coi2_intensity_mean',
+        'puncta_coi1_intensity_mean',
+        'puncta_coi2_intensity_mean'
     ]
 
-    # TODO make plotting more dynamic to handle stats/no-stats cases
-    logger.info('Generating paired plots with stats...')
-    for title, features, raw_df, reps_df, filename in plotting_configs:
-        title
-        plot_stats(raw_df, reps_df, features, f'Calculated Parameters - {title}', filename,
-                   x='condition', hue=None, pairs=paired_list, order=order)
+    peptide_order = sorted(
+        dfs['percell']['peptide'].dropna().unique().tolist()
+    )
 
-    # TODO fix partition coefficient plots
-    logger.info('Generating partition coefficient plots...')
-    plot_partition_coefficients(dfs['percell'], dfs['percell_reps'], 'condition-paired_percell_raw_partition-only.png', order=order)
+    desired_cell_order = ['KO', 'WT', 'OE']
+    cell_order = [
+        c for c in desired_cell_order
+        if c in dfs['percell']['cell'].dropna().unique()
+    ]
+
+    plotting_configs = [
+        (
+            'per cell, raw',
+            dfs['percell'],
+            dfs['percell_reps'],
+            'percell_raw_by_peptide.png'
+        ),
+    ]
+
+    logger.info('Generating one plot per feature...')
+
+    for feature in percell_features:
+        plot_one_feature(
+            data_raw=dfs['percell'],
+            data_agg=dfs['percell_reps'],
+            feature=feature,
+            save_name=f'{feature}_by_peptide.png',
+            order=peptide_order,
+            hue_order=cell_order
+        )
+
+    logger.info('plotting complete.')
+
+    
