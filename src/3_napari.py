@@ -13,9 +13,9 @@ from qtpy.QtWidgets import QApplication
 logger.info('import ok')
 
 # configuration
-image_folder = 'results/initial_cleanup/'
-mask_folder = 'results/cellpose_masking/'
-output_folder = 'results/napari_masking/'
+image_folder = 'results/initial_cleanup-02/'
+mask_folder = 'results/cellpose_masking-02/'
+output_folder = 'results/napari_masking-02/'
 mask_filename = 'cellpose_cellmasks.npy'
 SATURATION_THRESHOLD = 60000
 SATURATION_FRAC_CUTOFF = 0.05

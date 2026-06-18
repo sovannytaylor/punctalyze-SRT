@@ -11,8 +11,8 @@ logger.info('import ok')
 plt.rcParams.update({'font.size': 14})
 sns.set_palette('Paired')
 
-input_folder = 'results/summary_calculations/'
-output_folder = 'results/plotting/'
+input_folder = 'results/summary_calculations-02/'
+output_folder = 'results/plotting-02/'
 
 os.makedirs(output_folder, exist_ok=True)
 
@@ -206,18 +206,18 @@ def plot_one_feature(data_raw, data_agg, feature, save_name, order=None, hue_ord
         hue_order=hue_order,
     )
 
-    # sns.stripplot(
-    #     data=data_agg,
-    #     x='peptide',
-    #     y=feature,
-    #     hue='cell',
-    #     dodge=True,
-    #     size=8,
-    #     edgecolor='black',
-    #     linewidth=1,
-    #     order=order,
-    #     hue_order=hue_order,
-    # )
+    sns.stripplot(
+        data=data_agg,
+        x='peptide',
+        y=feature,
+        hue='cell',
+        dodge=True,
+        size=8,
+        edgecolor='black',
+        linewidth=1,
+        order=order,
+        hue_order=hue_order,
+    )
 
     ax.set_title(feature)
     ax.tick_params(axis='x', rotation=45)
@@ -277,17 +277,29 @@ if __name__ == '__main__':
         ),
     ]
 
-    logger.info('Generating one plot per feature...')
+    logger.info('Generating stats plots...')
 
-    for feature in percell_features:
-        plot_one_feature(
-            data_raw=dfs['percell'],
-            data_agg=dfs['percell_reps'],
-            feature=feature,
-            save_name=f'{feature}_by_peptide.png',
-            order=peptide_order,
-            hue_order=cell_order
-        )
+    pairs = []
+
+    for peptide in peptide_order:
+        pairs.extend([
+            ((peptide, 'KO'), (peptide, 'WT')),
+            ((peptide, 'KO'), (peptide, 'OE')),
+            ((peptide, 'WT'), (peptide, 'OE')),
+        ])
+
+    plot_stats(
+        data_raw=dfs['percell'],
+        data_agg=dfs['percell_reps'],
+        features=percell_features,
+        title='Per-cell features',
+        save_name='percell_stats.png',
+        x='peptide',
+        hue='cell',
+        pairs=pairs,
+        order=peptide_order,
+        hue_order=cell_order
+    )
 
     logger.info('plotting complete.')
 

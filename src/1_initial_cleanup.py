@@ -17,8 +17,8 @@ logger.info('import ok')
 # -------------------
 # configuration
 # -------------------
-input_path = r"P:\Sophie\uptake_project\figure_2_LDLR\hepg2_wt_ko_oe-LDLR"
-output_folder = r"C:\Users\u244278\OneDrive - Baylor College of Medicine\Documents\python_projects\ANA_26039_LDLR_HEPG2-uptake\results\initial_cleanup"
+input_path = r"P:\Sophie\uptake_project\figure_2_LDLR\hepg2_wt_ko_oe-LDLR\2026-06-06"
+output_folder = r"C:\Users\u244278\OneDrive - Baylor College of Medicine\Documents\python_projects\ANA_26039_LDLR_HEPG2-uptake\results\initial_cleanup-02"
 image_extensions = ['.czi', '.tif', '.tiff', '.lif', '.nd2']
 
 

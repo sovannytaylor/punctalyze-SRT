@@ -15,8 +15,8 @@ aggregate_features_by_group = puncta_detection_utils.aggregate_features_by_group
 
 logger.info('import ok')
 
-input_folder = 'results/summary_calculations/'
-output_folder = 'results/summary_calculations/'
+input_folder = 'results/summary_calculations-02/'
+output_folder = 'results/summary_calculations-02/'
 
 puncta_file = f'{input_folder}puncta_features.csv'
 cell_file = f'{input_folder}cell_features.csv'
@@ -146,7 +146,13 @@ def save_dataframes(df, features, group_cols=['cell', 'peptide', 'rep']):
 if __name__ == '__main__':
 
     puncta_features = pd.read_csv(puncta_file)
-    all_cells = pd.read_csv(cell_file)
+
+    all_cells = puncta_features.copy()
+
+    summary = calculate_cell_features(
+        puncta_features,
+        all_cells
+    )
 
     summary = calculate_cell_features(puncta_features, all_cells)
 

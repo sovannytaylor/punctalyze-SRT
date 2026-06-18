@@ -9,8 +9,8 @@ logger.info("import ok")
 plt.rcParams.update({"font.size": 14})
 sns.set_palette("Paired")
 
-input_folder = "results/summary_calculations/"
-output_folder = "results/plotting_histograms_capped/"
+input_folder = "results/summary_calculations-02/"
+output_folder = "results/plotting_histograms_capped-02/"
 
 os.makedirs(output_folder, exist_ok=True)
 

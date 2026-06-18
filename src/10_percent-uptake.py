@@ -7,8 +7,8 @@ logger.info("import ok")
 
 plt.rcParams.update({"font.size": 14})
 
-input_folder = "results/summary_calculations/"
-output_folder = "results/plotting_uptake_positive/"
+input_folder = "results/summary_calculations-02/"
+output_folder = "results/plotting_uptake_positive-02/"
 
 os.makedirs(output_folder, exist_ok=True)
 
@@ -80,6 +80,12 @@ def plot_stacked_uptake(summary):
             fill_value=0
         )
 
+        n_cells = (
+            peptide_df.groupby("cell")["total_cells"]
+            .first()
+            .reindex(cell_order)
+        )
+
         pivot = pivot.reindex(cell_order)
         pivot = pivot[[c for c in status_order if c in pivot.columns]]
 
@@ -109,6 +115,17 @@ def plot_stacked_uptake(summary):
         ax.set_ylabel("Cells (%)")
         ax.set_xlabel("Cell type")
         ax.set_title(f"{peptide}: uptake-positive vs no uptake")
+
+        xticklabels = [
+            f"{cell}\n(n={int(n_cells[cell])})"
+            if pd.notna(n_cells[cell])
+            else cell
+            for cell in pivot.index
+        ]
+
+        ax.set_xticks(range(len(pivot.index)))
+        ax.set_xticklabels(xticklabels)
+
         ax.legend(
             bbox_to_anchor=(1.02, 1),
             loc="upper left",

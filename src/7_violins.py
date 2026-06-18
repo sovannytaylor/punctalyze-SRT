@@ -10,8 +10,8 @@ logger.info("import ok")
 plt.rcParams.update({"font.size": 14})
 sns.set_palette("Paired")
 
-input_folder = "results/summary_calculations/"
-output_folder = "results/plotting_replicates_only/"
+input_folder = "results/summary_calculations-02/"
+output_folder = "results/plotting_replicates_only-02/"
 
 os.makedirs(output_folder, exist_ok=True)
 
