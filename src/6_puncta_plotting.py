@@ -1,608 +1,1860 @@
-import os
-import re
-import itertools
+"""
+Downstream negative-control filtering of detected peptide puncta.
+
+This script DOES NOT rerun puncta detection.
+
+Workflow
+--------
+1. Load peptide_ldl_puncta_features.csv.
+2. Use GP30, NEG, and PA30 puncta to calculate an intensity floor
+   separately for each plate.
+3. Remove peptide puncta whose mean intensity is less than or equal
+   to the plate-specific negative-control floor.
+4. Remove cells where no peptide puncta remain after filtering.
+5. Recalculate each cell's peptide–LDL overlap.
+6. Save:
+   - filtered puncta CSV
+   - filtered cell CSV
+   - peptide summary CSV
+   - plate summary CSV
+   - control-floor CSVs
+   - filtering QC CSVs
+   - bar plot as PNG and SVG
+   - violin plot as PNG and SVG
+
+Cell-level exact-plus-proximity overlap is recalculated as:
+
+    sum(within_distance_pixels)
+    ----------------------------- × 100
+    sum(peptide_punctum_area_px)
+
+This represents the percentage of retained peptide-punctum pixels
+that overlap detected LDL pixels or fall within the configured
+2-pixel LDL proximity region. Exact overlap is still saved separately.
+"""
+
+from pathlib import Path
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
-import matplotlib.pyplot as plt
-from loguru import logger
-from scipy import stats
-from statsmodels.stats.multitest import multipletests
 
-logger.info("import ok")
 
-plt.rcParams.update({'font.size': 14})
-sns.set_palette('Paired')
-
-# ----------------------------
+# ============================================================
 # CONFIG
-# ----------------------------
-input_folder = 'results/summary_calculations/'
-output_folder = 'results/plotting/'
-os.makedirs(output_folder, exist_ok=True)
+# ============================================================
 
-# point this to the aggregated file you want to plot
-INPUT_CSV = os.path.join(input_folder, 'pernucleus_all_features.csv')
+INPUT_PUNCTA_CSV = Path(
+    r"results\peptide_ldl_overlap_selected_methods"
+    r"\peptide_ldl_puncta_features.csv"
+)
 
-# where plots go
-PLOT_DIR = os.path.join(output_folder, 'pernucleus_by_condition_allfeatures')
-os.makedirs(PLOT_DIR, exist_ok=True)
+OUTPUT_FOLDER = Path(
+    r"results\peptide_ldl_overlap_selected_methods"
+    r"\negative_control_filtered_figures"
+)
 
-# ----------------------------
-# CONDITION RELABELING
-# ----------------------------
-# edit these to your real labels
-CONDITION_MAP = {
-    "A1": "0161-pseudo-ctrl",
-    "B1": "020-experimental",
-    "F01": "VC-LCL-ctrl",
-    # example:
-    # "A1": "control",
-    # "B1": "drug_1",
-    # "F01": "drug_2",
-    # "F1": "drug_2",
+OUTPUT_FOLDER.mkdir(
+    parents=True,
+    exist_ok=True,
+)
+
+
+# ============================================================
+# NEGATIVE-CONTROL SETTINGS
+# ============================================================
+
+NEGATIVE_CONTROLS = {
+    "GP30",
+    "NEG",
+    "PA30",
 }
 
-# optional manual order after relabeling
-# set to None to auto-sort alphabetically
-CONDITION_ORDER = ["VC-LCL-ctrl","0161-pseudo-ctrl","020-experimental"]
-# example:
-# CONDITION_ORDER = ["control", "drug_1", "drug_2"]
 
-# ----------------------------
-# STATS CONFIG
-# ----------------------------
-ANNOTATE_STATS = True
+# Options:
+#
+# "pooled_mean"
+#     Pool every GP30, NEG, and PA30 punctum on a plate and
+#     calculate one mean.
+#
+# "mean_of_control_means"
+#     Calculate one mean for each control peptide, then average
+#     those control means. Each control contributes equally.
+#
+# "max_control_mean"
+#     Calculate one mean for each control and use the highest.
+#     This is the most conservative option.
+CONTROL_FLOOR_MODE = "max_control_mean"
 
-# choose one:
-#   "mannwhitney"  -> scipy.stats.mannwhitneyu
-#   "welch"        -> scipy.stats.ttest_ind(equal_var=False)
-STAT_TEST = "mannwhitney"
 
-# multiple-testing correction across pairwise comparisons per feature
-P_ADJ_METHOD = "fdr_bh"
+# What to do if a plate has no detected negative-control puncta.
+#
+# "global"
+#     Use the global control floor calculated from all plates.
+#
+# "skip"
+#     Remove puncta from plates without a control floor.
+#
+# "zero"
+#     Do not apply an additional intensity floor on those plates.
+MISSING_PLATE_FLOOR_ACTION = "global"
 
-# draw at most this many pairwise brackets per plot
-MAX_PAIRS_TO_SHOW = 3
 
-# whether to hide non-significant labels
-HIDE_NS = False
+# ============================================================
+# FINAL OUTPUT SETTINGS
+# ============================================================
 
-# minimum n per condition required to run a test
-MIN_N_PER_GROUP = 2
+INCLUDE_GP30_IN_FINAL_OUTPUT = False
+INCLUDE_NEG_IN_FINAL_OUTPUT = False
+INCLUDE_PA30_IN_FINAL_OUTPUT = False
 
-# if True, only annotate these comparisons (cleaner)
-# comparisons should use the RELABELED names, not raw well IDs
-USE_CUSTOM_COMPARISONS = False
-CUSTOM_COMPARISONS = [
-    # ("control", "drug_1"),
-    # ("control", "drug_2"),
+
+# Optional manual order.
+# Leave empty to preserve the peptide order found in the CSV.
+PEPTIDE_ORDER = []
+
+
+# ============================================================
+# FIGURE SETTINGS
+# ============================================================
+
+PRIMARY_OVERLAP_METRIC = "within_distance_overlap_percent"
+Y_LABEL = "Peptide pixels overlapping or within 2 px of LDL (%)"
+
+FIGURE_WIDTH = 12
+FIGURE_HEIGHT = 7
+
+BAR_WIDTH = 0.65
+VIOLIN_WIDTH = 0.75
+
+CELL_POINT_SIZE = 18
+PLATE_POINT_SIZE = 90
+
+CELL_JITTER_WIDTH = 0.22
+PLATE_OFFSET_WIDTH = 0.12
+
+RANDOM_SEED = 42
+DPI = 300
+
+SHOW_FIGURES = True
+
+
+# ============================================================
+# HELPER FUNCTIONS
+# ============================================================
+
+def clean_boolean_column(series):
+    """
+    Convert common CSV boolean representations into True/False.
+    """
+
+    if pd.api.types.is_bool_dtype(series):
+        return series.fillna(False)
+
+    return (
+        series
+        .astype(str)
+        .str.strip()
+        .str.lower()
+        .map(
+            {
+                "true": True,
+                "false": False,
+                "1": True,
+                "0": False,
+                "yes": True,
+                "no": False,
+            }
+        )
+        .fillna(False)
+        .astype(bool)
+    )
+
+
+def save_figure(figure, filename_stem):
+    """
+    Save one figure as PNG and SVG.
+    """
+
+    png_path = OUTPUT_FOLDER / f"{filename_stem}.png"
+    svg_path = OUTPUT_FOLDER / f"{filename_stem}.svg"
+
+    figure.savefig(
+        png_path,
+        dpi=DPI,
+        bbox_inches="tight",
+    )
+
+    figure.savefig(
+        svg_path,
+        format="svg",
+        bbox_inches="tight",
+    )
+
+    print(f"Saved PNG: {png_path}")
+    print(f"Saved SVG: {svg_path}")
+
+
+# ============================================================
+# LOAD AND VALIDATE DATA
+# ============================================================
+
+puncta_df = pd.read_csv(
+    INPUT_PUNCTA_CSV
+)
+
+
+required_columns = {
+    "image_name",
+    "peptide",
+    "plate",
+    "well",
+    "field",
+    "cell_number",
+    "peptide_punctum_label",
+    "peptide_punctum_area_px",
+    "peptide_punctum_mean_intensity",
+    "exact_overlap",
+    "within_distance_overlap",
+    "exact_overlap_pixels",
+    "within_distance_pixels",
+}
+
+missing_columns = (
+    required_columns
+    - set(puncta_df.columns)
+)
+
+if missing_columns:
+    raise ValueError(
+        "The punctum CSV is missing these required columns:\n"
+        + "\n".join(
+            sorted(missing_columns)
+        )
+    )
+
+
+# ============================================================
+# CLEAN COLUMNS
+# ============================================================
+
+puncta_df["peptide"] = (
+    puncta_df["peptide"]
+    .astype(str)
+    .str.strip()
+    .str.upper()
+)
+
+puncta_df["plate"] = (
+    puncta_df["plate"]
+    .astype(str)
+    .str.strip()
+)
+
+puncta_df["well"] = (
+    puncta_df["well"]
+    .astype(str)
+    .str.strip()
+    .str.upper()
+)
+
+
+numeric_columns = [
+    "field",
+    "cell_number",
+    "peptide_punctum_label",
+    "peptide_punctum_area_px",
+    "peptide_punctum_mean_intensity",
+    "peptide_punctum_max_intensity",
+    "exact_overlap_pixels",
+    "within_distance_pixels",
+    "nearest_ldl_distance_px",
 ]
 
-# if False, plot all numeric columns except meta columns
-# if True, only plot the listed features
-USE_FEATURE_ALLOWLIST = False
-FEATURE_ALLOWLIST = [
-    # "n_nucleoli",
-    # "nucleoli_area_sum",
-    # "nucleoli_area_median",
-    # "nucleoli_intensity_mean",
-]
+for column in numeric_columns:
 
-# ----------------------------
-# PLOT STYLE CONFIG
-# ----------------------------
-# choose: "violin" or "box"
-PLOT_TYPE = "box"
+    if column in puncta_df.columns:
 
-# whether to overlay individual points
-SHOW_POINTS = True
-POINT_SIZE = 5
-POINT_ALPHA = 0.45
-POINT_JITTER = 0.25
-
-# boxplot-specific
-SHOW_OUTLIERS = False
-
-# ----------------------------
-# HELPERS
-# ----------------------------
-def sanitize_filename(s: str) -> str:
-    s = str(s).strip()
-    s = re.sub(r"[^\w\-_\. ]", "_", s)
-    s = s.replace(" ", "_")
-    return s[:180]
+        puncta_df[column] = pd.to_numeric(
+            puncta_df[column],
+            errors="coerce",
+        )
 
 
-def relabel_condition(val: str) -> str:
-    """
-    Standardize condition names and apply user-defined relabeling.
-    Handles things like F01 vs F1 by normalizing first.
-    """
-    s = str(val).strip().upper()
+puncta_df["exact_overlap"] = clean_boolean_column(
+    puncta_df["exact_overlap"]
+)
 
-    m = re.fullmatch(r"([A-Z]+)0*([0-9]+)", s)
-    if m:
-        normalized = f"{m.group(1)}{int(m.group(2))}"
-    else:
-        normalized = s
-
-    if s in CONDITION_MAP:
-        return CONDITION_MAP[s]
-    if normalized in CONDITION_MAP:
-        return CONDITION_MAP[normalized]
-
-    return normalized
+puncta_df["within_distance_overlap"] = clean_boolean_column(
+    puncta_df["within_distance_overlap"]
+)
 
 
-def load_aggregated(input_csv):
-    df = pd.read_csv(input_csv)
-
-    if 'condition' not in df.columns:
-        raise ValueError(f"Expected a 'condition' column in {os.path.basename(input_csv)}")
-
-    df['condition'] = df['condition'].astype(str).str.strip()
-    df['condition_raw'] = df['condition']
-    df['condition'] = df['condition'].apply(relabel_condition)
-
-    return df
-
-
-def get_all_numeric_features(df, meta_cols=None):
-    if meta_cols is None:
-        meta_cols = set()
-
-    numeric = df.select_dtypes(include='number').columns.tolist()
-    numeric = [c for c in numeric if c not in meta_cols]
-    numeric = [c for c in numeric if 'coords' not in c.lower()]
-    return numeric
+puncta_df = puncta_df.dropna(
+    subset=[
+        "peptide",
+        "plate",
+        "image_name",
+        "cell_number",
+        "peptide_punctum_label",
+        "peptide_punctum_area_px",
+        "peptide_punctum_mean_intensity",
+        "exact_overlap_pixels",
+        "within_distance_pixels",
+    ]
+).copy()
 
 
-def p_to_stars(p):
-    if pd.isna(p):
-        return "ns"
-    if p < 0.0001:
-        return "****"
-    if p < 0.001:
-        return "***"
-    if p < 0.01:
-        return "**"
-    if p < 0.05:
-        return "*"
-    return "ns"
+puncta_df = puncta_df.loc[
+    puncta_df["peptide_punctum_area_px"] > 0
+].copy()
 
 
-def get_comparisons(order, df, condition_col="condition"):
-    valid_conditions = set(df[condition_col].dropna().unique())
-
-    if USE_CUSTOM_COMPARISONS:
-        comps = []
-        for a, b in CUSTOM_COMPARISONS:
-            if a in valid_conditions and b in valid_conditions and a != b:
-                comps.append((a, b))
-        return comps
-
-    valid_order = [c for c in order if c in valid_conditions]
-    return list(itertools.combinations(valid_order, 2))
+if puncta_df.empty:
+    raise RuntimeError(
+        "No valid peptide punctum rows were found."
+    )
 
 
-def run_pairwise_stats(
-    df,
-    feature,
-    order,
-    condition_col="condition",
-    test="mannwhitney",
-    min_n=2
+# ============================================================
+# IDENTIFY NEGATIVE-CONTROL PUNCTA
+# ============================================================
+
+control_puncta_df = puncta_df.loc[
+    puncta_df["peptide"].isin(
+        NEGATIVE_CONTROLS
+    )
+].copy()
+
+
+if control_puncta_df.empty:
+    raise RuntimeError(
+        "No GP30, NEG, or PA30 puncta were found in the punctum CSV."
+    )
+
+
+# ============================================================
+# CONTROL SUMMARY BY PLATE AND CONTROL PEPTIDE
+# ============================================================
+
+control_summary = (
+    control_puncta_df
+    .groupby(
+        [
+            "plate",
+            "peptide",
+        ],
+        as_index=False,
+    )
+    .agg(
+        control_mean_punctum_intensity=(
+            "peptide_punctum_mean_intensity",
+            "mean",
+        ),
+        control_median_punctum_intensity=(
+            "peptide_punctum_mean_intensity",
+            "median",
+        ),
+        control_std_punctum_intensity=(
+            "peptide_punctum_mean_intensity",
+            "std",
+        ),
+        control_minimum_punctum_intensity=(
+            "peptide_punctum_mean_intensity",
+            "min",
+        ),
+        control_maximum_punctum_intensity=(
+            "peptide_punctum_mean_intensity",
+            "max",
+        ),
+        n_control_puncta=(
+            "peptide_punctum_mean_intensity",
+            "count",
+        ),
+        n_control_cells=(
+            "cell_number",
+            "nunique",
+        ),
+        n_control_images=(
+            "image_name",
+            "nunique",
+        ),
+    )
+)
+
+
+# ============================================================
+# CALCULATE ONE NEGATIVE-CONTROL FLOOR PER PLATE
+# ============================================================
+
+plate_floor_rows = []
+
+
+for plate, plate_controls in control_puncta_df.groupby(
+    "plate"
 ):
-    rows = []
-    comparisons = get_comparisons(order, df, condition_col=condition_col)
 
-    for c1, c2 in comparisons:
-        g1 = df.loc[df[condition_col] == c1, feature].dropna().values
-        g2 = df.loc[df[condition_col] == c2, feature].dropna().values
+    plate_control_summary = control_summary.loc[
+        control_summary["plate"] == plate
+    ].copy()
 
-        if len(g1) < min_n or len(g2) < min_n:
-            stat, p = np.nan, np.nan
-        else:
-            if test == "mannwhitney":
-                stat, p = stats.mannwhitneyu(g1, g2, alternative="two-sided")
-            elif test == "welch":
-                stat, p = stats.ttest_ind(g1, g2, equal_var=False, nan_policy="omit")
-            else:
-                raise ValueError("STAT_TEST must be 'mannwhitney' or 'welch'")
+    if CONTROL_FLOOR_MODE == "pooled_mean":
 
-        rows.append({
-            "feature": feature,
-            "group1": c1,
-            "group2": c2,
-            "n1": len(g1),
-            "n2": len(g2),
-            "statistic": stat,
-            "pvalue": p,
-            "mean1": np.mean(g1) if len(g1) else np.nan,
-            "mean2": np.mean(g2) if len(g2) else np.nan,
-            "median1": np.median(g1) if len(g1) else np.nan,
-            "median2": np.median(g2) if len(g2) else np.nan,
-        })
-
-    out = pd.DataFrame(rows)
-
-    if not out.empty and out["pvalue"].notna().any():
-        valid = out["pvalue"].notna()
-        padj = np.full(len(out), np.nan)
-        padj_valid = multipletests(out.loc[valid, "pvalue"], method=P_ADJ_METHOD)[1]
-        padj[valid] = padj_valid
-        out["pvalue_adj"] = padj
-        out["stars"] = out["pvalue_adj"].apply(p_to_stars)
-    else:
-        out["pvalue_adj"] = np.nan
-        out["stars"] = "ns"
-
-    return out
-
-
-def add_pairwise_annotations(ax, pairwise_df, order, y_values):
-    if pairwise_df.empty:
-        return
-
-    dfp = pairwise_df.copy()
-
-    if HIDE_NS:
-        dfp = dfp[dfp["stars"] != "ns"].copy()
-
-    if dfp.empty:
-        return
-
-    dfp = dfp.sort_values("pvalue_adj", na_position="last").head(MAX_PAIRS_TO_SHOW)
-
-    y_vals = np.asarray(y_values, dtype=float)
-    y_vals = y_vals[np.isfinite(y_vals)]
-
-    if len(y_vals) == 0:
-        y_max = 1.0
-        y_min = 0.0
-    else:
-        y_max = np.max(y_vals)
-        y_min = np.min(y_vals)
-
-    y_range = y_max - y_min
-    if not np.isfinite(y_range) or y_range == 0:
-        y_range = max(abs(y_max), 1.0)
-
-    h = 0.05 * y_range
-    start = y_max + 0.08 * y_range
-
-    pos_lookup = {cond: i for i, cond in enumerate(order)}
-
-    for idx, (_, row) in enumerate(dfp.iterrows()):
-        if row["group1"] not in pos_lookup or row["group2"] not in pos_lookup:
-            continue
-
-        x1 = pos_lookup[row["group1"]]
-        x2 = pos_lookup[row["group2"]]
-
-        if x1 > x2:
-            x1, x2 = x2, x1
-
-        y = start + idx * (1.8 * h)
-
-        ax.plot([x1, x1, x2, x2], [y, y + h, y + h, y], lw=1.2, c="black")
-        ax.text(
-            (x1 + x2) / 2,
-            y + h,
-            row["stars"],
-            ha="center",
-            va="bottom",
-            fontsize=12
+        floor_value = float(
+            plate_controls[
+                "peptide_punctum_mean_intensity"
+            ].mean()
         )
 
-    ax.set_ylim(top=start + (len(dfp) + 2) * (1.8 * h))
+        floor_source = "POOLED_GP30_NEG_PA30"
 
+    elif CONTROL_FLOOR_MODE == "mean_of_control_means":
 
-def plot_feature_by_condition(df, feature, save_dir, order=None):
-    if feature not in df.columns:
-        return
-    if df[feature].notna().sum() == 0:
-        return
-
-    fig, ax = plt.subplots(figsize=(8, 5))
-
-    # ----------------------------
-    # PLOT TYPE SWITCH
-    # ----------------------------
-    if PLOT_TYPE == "violin":
-        sns.violinplot(
-            data=df, x='condition', y=feature,
-            order=order,
-            inner=None,
-            color='gray',
-            ax=ax,
-            zorder=1
+        floor_value = float(
+            plate_control_summary[
+                "control_mean_punctum_intensity"
+            ].mean()
         )
 
-    elif PLOT_TYPE == "box":
-        sns.boxplot(
-            data=df, x='condition', y=feature,
-            order=order,
-            showfliers=SHOW_OUTLIERS,
-            color='lightgray',
-            ax=ax,
-            zorder=1
+        floor_source = "MEAN_OF_CONTROL_MEANS"
+
+    elif CONTROL_FLOOR_MODE == "max_control_mean":
+
+        maximum_row_index = (
+            plate_control_summary[
+                "control_mean_punctum_intensity"
+            ]
+            .idxmax()
+        )
+
+        floor_value = float(
+            plate_control_summary.loc[
+                maximum_row_index,
+                "control_mean_punctum_intensity",
+            ]
+        )
+
+        floor_source = str(
+            plate_control_summary.loc[
+                maximum_row_index,
+                "peptide",
+            ]
         )
 
     else:
-        raise ValueError("PLOT_TYPE must be 'violin' or 'box'")
-
-    # ----------------------------
-    # OPTIONAL POINTS OVERLAY
-    # ----------------------------
-    if SHOW_POINTS:
-        sns.stripplot(
-            data=df, x='condition', y=feature,
-            order=order,
-            color='black',
-            alpha=POINT_ALPHA,
-            size=POINT_SIZE,
-            jitter=POINT_JITTER,
-            ax=ax,
-            zorder=2
-        )
-    ax.set_title(feature)
-    ax.set_xlabel('')
-    ax.tick_params(axis='x', rotation=45)
-    sns.despine(ax=ax)
-
-    if ANNOTATE_STATS and order is not None:
-        pairwise_df = run_pairwise_stats(
-            df=df,
-            feature=feature,
-            order=order,
-            condition_col="condition",
-            test=STAT_TEST,
-            min_n=MIN_N_PER_GROUP
+        raise ValueError(
+            "CONTROL_FLOOR_MODE must be one of:\n"
+            "'pooled_mean', "
+            "'mean_of_control_means', or "
+            "'max_control_mean'"
         )
 
-        add_pairwise_annotations(
-            ax=ax,
-            pairwise_df=pairwise_df,
-            order=order,
-            y_values=df[feature].dropna().values
+    controls_present = sorted(
+        plate_controls[
+            "peptide"
+        ].unique()
+    )
+
+    plate_floor_rows.append(
+        {
+            "plate": str(plate),
+            "control_floor_mode": CONTROL_FLOOR_MODE,
+            "control_intensity_floor": floor_value,
+            "floor_source": floor_source,
+            "controls_present": ",".join(
+                controls_present
+            ),
+            "n_control_types_present": len(
+                controls_present
+            ),
+            "n_control_puncta": len(
+                plate_controls
+            ),
+            "n_control_cells": (
+                plate_controls[
+                    [
+                        "image_name",
+                        "cell_number",
+                    ]
+                ]
+                .drop_duplicates()
+                .shape[0]
+            ),
+            "n_control_images": (
+                plate_controls[
+                    "image_name"
+                ].nunique()
+            ),
+        }
+    )
+
+
+plate_floor_df = pd.DataFrame(
+    plate_floor_rows
+)
+
+
+plate_floor_lookup = {
+    str(row.plate): float(
+        row.control_intensity_floor
+    )
+    for row in plate_floor_df.itertuples()
+}
+
+
+# ============================================================
+# CALCULATE GLOBAL FALLBACK FLOOR
+# ============================================================
+
+if CONTROL_FLOOR_MODE == "pooled_mean":
+
+    global_control_floor = float(
+        control_puncta_df[
+            "peptide_punctum_mean_intensity"
+        ].mean()
+    )
+
+elif CONTROL_FLOOR_MODE == "mean_of_control_means":
+
+    global_control_means = (
+        control_puncta_df
+        .groupby(
+            "peptide",
+            as_index=False,
         )
-
-    fig.tight_layout()
-    out = os.path.join(save_dir, f'{sanitize_filename(feature)}.png')
-    fig.savefig(out, dpi=300, bbox_inches='tight', pad_inches=0.1)
-    plt.close(fig)
-
-
-def plot_all_features_by_condition(df, features, save_dir, order=None):
-    col_report_path = os.path.join(save_dir, "columns_in_input_csv.txt")
-    with open(col_report_path, "w") as f:
-        f.write(f"Columns in {os.path.basename(INPUT_CSV)}:\n")
-        for c in df.columns:
-            f.write(f"{c}\n")
-    logger.info(f"Saved column inventory -> {col_report_path}")
-
-    condition_report_path = os.path.join(save_dir, "condition_mapping_used.txt")
-    with open(condition_report_path, "w") as f:
-        f.write("Raw condition -> plotted condition\n")
-        pairs = (
-            df[['condition_raw', 'condition']]
-            .drop_duplicates()
-            .sort_values(['condition_raw', 'condition'])
-        )
-        for _, row in pairs.iterrows():
-            f.write(f"{row['condition_raw']} -> {row['condition']}\n")
-    logger.info(f"Saved condition mapping report -> {condition_report_path}")
-
-    if ANNOTATE_STATS:
-        stats_rows = []
-        for feat in features:
-            if feat not in df.columns or df[feat].notna().sum() == 0:
-                continue
-            pairwise_df = run_pairwise_stats(
-                df=df,
-                feature=feat,
-                order=order,
-                condition_col="condition",
-                test=STAT_TEST,
-                min_n=MIN_N_PER_GROUP
+        .agg(
+            control_mean=(
+                "peptide_punctum_mean_intensity",
+                "mean",
             )
-            if not pairwise_df.empty:
-                stats_rows.append(pairwise_df)
+        )
+    )
 
-        if stats_rows:
-            stats_df = pd.concat(stats_rows, ignore_index=True)
-            stats_csv = os.path.join(save_dir, "pairwise_stats_used_for_annotations.csv")
-            stats_df.to_csv(stats_csv, index=False)
-            logger.info(f"Saved pairwise stats -> {stats_csv}")
+    global_control_floor = float(
+        global_control_means[
+            "control_mean"
+        ].mean()
+    )
 
-    for feat in features:
-        plot_feature_by_condition(df, feat, save_dir, order=order)
+elif CONTROL_FLOOR_MODE == "max_control_mean":
+
+    global_control_means = (
+        control_puncta_df
+        .groupby(
+            "peptide",
+            as_index=False,
+        )
+        .agg(
+            control_mean=(
+                "peptide_punctum_mean_intensity",
+                "mean",
+            )
+        )
+    )
+
+    global_control_floor = float(
+        global_control_means[
+            "control_mean"
+        ].max()
+    )
+
+else:
+    raise ValueError(
+        f"Unsupported CONTROL_FLOOR_MODE: "
+        f"{CONTROL_FLOOR_MODE}"
+    )
 
 
-if __name__ == '__main__':
-    logger.info(f'Loading aggregated CSV: {INPUT_CSV}')
-    df = load_aggregated(INPUT_CSV)
+plate_floor_df[
+    "global_fallback_floor"
+] = global_control_floor
 
-    if CONDITION_ORDER is None:
-        order = sorted(df['condition'].dropna().unique().tolist())
-    else:
-        order = CONDITION_ORDER
 
-    meta_cols = {
-        'image_name',
-        'cell_number',
-        'nucleus_number',
-        'condition',
-        'condition_raw',
+# ============================================================
+# ASSIGN A CONTROL FLOOR TO EVERY PUNCTUM
+# ============================================================
+
+def choose_floor_for_plate(plate):
+    """
+    Return the plate-specific floor or the configured fallback.
+    """
+
+    plate = str(plate)
+
+    if plate in plate_floor_lookup:
+
+        return (
+            plate_floor_lookup[plate],
+            "plate_specific",
+        )
+
+    if MISSING_PLATE_FLOOR_ACTION == "global":
+
+        return (
+            global_control_floor,
+            "global_fallback",
+        )
+
+    if MISSING_PLATE_FLOOR_ACTION == "zero":
+
+        return (
+            0.0,
+            "zero_fallback",
+        )
+
+    if MISSING_PLATE_FLOOR_ACTION == "skip":
+
+        return (
+            np.nan,
+            "missing_skip",
+        )
+
+    raise ValueError(
+        "MISSING_PLATE_FLOOR_ACTION must be "
+        "'global', 'zero', or 'skip'"
+    )
+
+
+floor_assignments = puncta_df[
+    "plate"
+].map(
+    choose_floor_for_plate
+)
+
+
+puncta_df[
+    "negative_control_intensity_floor"
+] = floor_assignments.map(
+    lambda value: value[0]
+)
+
+puncta_df[
+    "negative_control_floor_source"
+] = floor_assignments.map(
+    lambda value: value[1]
+)
+
+
+# ============================================================
+# APPLY NEGATIVE-CONTROL FILTER
+# ============================================================
+
+# A punctum is retained only when its mean intensity is strictly
+# greater than the control floor.
+#
+# Therefore, puncta equal to the floor are removed.
+puncta_df[
+    "passes_negative_control_filter"
+] = (
+    puncta_df[
+        "peptide_punctum_mean_intensity"
+    ]
+    >
+    puncta_df[
+        "negative_control_intensity_floor"
+    ]
+)
+
+
+filtered_puncta_df = puncta_df.loc[
+    puncta_df[
+        "passes_negative_control_filter"
+    ]
+].copy()
+
+
+# ============================================================
+# FILTERING QC SUMMARY
+# ============================================================
+
+filtering_summary = (
+    puncta_df
+    .groupby(
+        [
+            "peptide",
+            "plate",
+        ],
+        as_index=False,
+    )
+    .agg(
+        negative_control_intensity_floor=(
+            "negative_control_intensity_floor",
+            "first",
+        ),
+        floor_source=(
+            "negative_control_floor_source",
+            "first",
+        ),
+        n_puncta_before_filter=(
+            "peptide_punctum_label",
+            "count",
+        ),
+        n_puncta_after_filter=(
+            "passes_negative_control_filter",
+            "sum",
+        ),
+        mean_punctum_intensity_before_filter=(
+            "peptide_punctum_mean_intensity",
+            "mean",
+        ),
+        median_punctum_intensity_before_filter=(
+            "peptide_punctum_mean_intensity",
+            "median",
+        ),
+    )
+)
+
+
+filtering_summary[
+    "n_puncta_removed"
+] = (
+    filtering_summary[
+        "n_puncta_before_filter"
+    ]
+    -
+    filtering_summary[
+        "n_puncta_after_filter"
+    ]
+)
+
+
+filtering_summary[
+    "percent_puncta_removed"
+] = (
+    filtering_summary[
+        "n_puncta_removed"
+    ]
+    /
+    filtering_summary[
+        "n_puncta_before_filter"
+    ]
+    * 100
+)
+
+
+after_filter_summary = (
+    filtered_puncta_df
+    .groupby(
+        [
+            "peptide",
+            "plate",
+        ],
+        as_index=False,
+    )
+    .agg(
+        mean_punctum_intensity_after_filter=(
+            "peptide_punctum_mean_intensity",
+            "mean",
+        ),
+        median_punctum_intensity_after_filter=(
+            "peptide_punctum_mean_intensity",
+            "median",
+        ),
+    )
+)
+
+
+filtering_summary = filtering_summary.merge(
+    after_filter_summary,
+    on=[
+        "peptide",
+        "plate",
+    ],
+    how="left",
+)
+
+
+# ============================================================
+# REMOVE CONTROLS FROM FINAL BIOLOGICAL OUTPUT
+# ============================================================
+
+final_puncta_df = (
+    filtered_puncta_df.copy()
+)
+
+
+if not INCLUDE_GP30_IN_FINAL_OUTPUT:
+
+    final_puncta_df = final_puncta_df.loc[
+        final_puncta_df["peptide"] != "GP30"
+    ].copy()
+
+
+if not INCLUDE_NEG_IN_FINAL_OUTPUT:
+
+    final_puncta_df = final_puncta_df.loc[
+        final_puncta_df["peptide"] != "NEG"
+    ].copy()
+
+
+if not INCLUDE_PA30_IN_FINAL_OUTPUT:
+
+    final_puncta_df = final_puncta_df.loc[
+        final_puncta_df["peptide"] != "PA30"
+    ].copy()
+
+
+if final_puncta_df.empty:
+    raise RuntimeError(
+        "No experimental peptide puncta remained after filtering."
+    )
+
+
+# ============================================================
+# RECALCULATE CELL-LEVEL OVERLAP
+# ============================================================
+
+cell_group_columns = [
+    "peptide",
+    "plate",
+    "well",
+    "field",
+    "image_name",
+    "cell_number",
+]
+
+
+cell_summary = (
+    final_puncta_df
+    .groupby(
+        cell_group_columns,
+        as_index=False,
+    )
+    .agg(
+        negative_control_intensity_floor=(
+            "negative_control_intensity_floor",
+            "first",
+        ),
+        negative_control_floor_source=(
+            "negative_control_floor_source",
+            "first",
+        ),
+        n_retained_peptide_puncta=(
+            "peptide_punctum_label",
+            "count",
+        ),
+        total_retained_peptide_area_px=(
+            "peptide_punctum_area_px",
+            "sum",
+        ),
+        total_exact_overlap_pixels=(
+            "exact_overlap_pixels",
+            "sum",
+        ),
+        total_within_distance_pixels=(
+            "within_distance_pixels",
+            "sum",
+        ),
+        n_puncta_with_exact_overlap=(
+            "exact_overlap",
+            "sum",
+        ),
+        n_puncta_within_distance=(
+            "within_distance_overlap",
+            "sum",
+        ),
+        mean_retained_punctum_intensity=(
+            "peptide_punctum_mean_intensity",
+            "mean",
+        ),
+        median_retained_punctum_intensity=(
+            "peptide_punctum_mean_intensity",
+            "median",
+        ),
+    )
+)
+
+
+# Percentage of retained peptide pixels exactly overlapping LDL.
+cell_summary[
+    "overlap_percent"
+] = (
+    cell_summary[
+        "total_exact_overlap_pixels"
+    ]
+    /
+    cell_summary[
+        "total_retained_peptide_area_px"
+    ]
+    * 100
+)
+
+
+# PRIMARY FIGURE METRIC:
+# Percentage of retained peptide pixels that overlap LDL exactly
+# or fall within the configured 2-pixel LDL proximity region.
+cell_summary[
+    "within_distance_overlap_percent"
+] = (
+    cell_summary[
+        "total_within_distance_pixels"
+    ]
+    /
+    cell_summary[
+        "total_retained_peptide_area_px"
+    ]
+    * 100
+)
+
+
+# Percentage of retained peptide puncta with any exact overlap.
+cell_summary[
+    "puncta_exact_overlap_percent"
+] = (
+    cell_summary[
+        "n_puncta_with_exact_overlap"
+    ]
+    /
+    cell_summary[
+        "n_retained_peptide_puncta"
+    ]
+    * 100
+)
+
+
+# Percentage of retained peptide puncta within the configured
+# LDL distance.
+cell_summary[
+    "puncta_within_distance_percent"
+] = (
+    cell_summary[
+        "n_puncta_within_distance"
+    ]
+    /
+    cell_summary[
+        "n_retained_peptide_puncta"
+    ]
+    * 100
+)
+
+
+cell_summary = cell_summary.replace(
+    [
+        np.inf,
+        -np.inf,
+    ],
+    np.nan,
+)
+
+
+cell_summary = cell_summary.dropna(
+    subset=[
+        PRIMARY_OVERLAP_METRIC,
+    ]
+).copy()
+
+
+if cell_summary.empty:
+    raise RuntimeError(
+        "No peptide-positive cells remained after filtering."
+    )
+
+
+# ============================================================
+# CHOOSE PEPTIDE ORDER
+# ============================================================
+
+observed_peptides = list(
+    cell_summary[
+        "peptide"
+    ].drop_duplicates()
+)
+
+
+if PEPTIDE_ORDER:
+
+    requested_order = [
+        str(peptide)
+        .strip()
+        .upper()
+        for peptide in PEPTIDE_ORDER
+    ]
+
+    peptide_order = [
+        peptide
+        for peptide in requested_order
+        if peptide in observed_peptides
+    ]
+
+    peptide_order.extend(
+        [
+            peptide
+            for peptide in observed_peptides
+            if peptide not in peptide_order
+        ]
+    )
+
+else:
+
+    peptide_order = observed_peptides
+
+
+cell_summary["peptide"] = pd.Categorical(
+    cell_summary["peptide"],
+    categories=peptide_order,
+    ordered=True,
+)
+
+
+cell_summary = cell_summary.sort_values(
+    [
+        "peptide",
+        "plate",
+        "well",
+        "field",
+        "cell_number",
+    ]
+).reset_index(drop=True)
+
+
+final_puncta_df["peptide"] = pd.Categorical(
+    final_puncta_df["peptide"],
+    categories=peptide_order,
+    ordered=True,
+)
+
+
+final_puncta_df = final_puncta_df.sort_values(
+    [
+        "peptide",
+        "plate",
+        "well",
+        "field",
+        "cell_number",
+        "peptide_punctum_label",
+    ]
+).reset_index(drop=True)
+
+
+# ============================================================
+# PEPTIDE-LEVEL SUMMARY
+# ============================================================
+
+peptide_summary = (
+    cell_summary
+    .groupby(
+        "peptide",
+        observed=True,
+        as_index=False,
+    )
+    .agg(
+        mean_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "mean",
+        ),
+        median_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "median",
+        ),
+        std_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "std",
+        ),
+        minimum_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "min",
+        ),
+        maximum_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "max",
+        ),
+        mean_within_distance_overlap_percent=(
+            "within_distance_overlap_percent",
+            "mean",
+        ),
+        mean_puncta_exact_overlap_percent=(
+            "puncta_exact_overlap_percent",
+            "mean",
+        ),
+        mean_puncta_within_distance_percent=(
+            "puncta_within_distance_percent",
+            "mean",
+        ),
+        mean_retained_puncta_per_cell=(
+            "n_retained_peptide_puncta",
+            "mean",
+        ),
+        n_cells=(
+            "cell_number",
+            "count",
+        ),
+        n_images=(
+            "image_name",
+            "nunique",
+        ),
+        n_wells=(
+            "well",
+            "nunique",
+        ),
+        n_plates=(
+            "plate",
+            "nunique",
+        ),
+    )
+)
+
+
+peptide_summary[
+    "sem_overlap_percent"
+] = (
+    peptide_summary[
+        "std_overlap_percent"
+    ]
+    /
+    np.sqrt(
+        peptide_summary[
+            "n_cells"
+        ]
+    )
+)
+
+
+# ============================================================
+# PLATE-LEVEL SUMMARY
+# ============================================================
+
+plate_summary = (
+    cell_summary
+    .groupby(
+        [
+            "peptide",
+            "plate",
+        ],
+        observed=True,
+        as_index=False,
+    )
+    .agg(
+        plate_mean_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "mean",
+        ),
+        plate_median_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "median",
+        ),
+        plate_std_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "std",
+        ),
+        plate_mean_within_distance_overlap_percent=(
+            "within_distance_overlap_percent",
+            "mean",
+        ),
+        mean_retained_puncta_per_cell=(
+            "n_retained_peptide_puncta",
+            "mean",
+        ),
+        n_cells=(
+            "cell_number",
+            "count",
+        ),
+        n_images=(
+            "image_name",
+            "nunique",
+        ),
+        n_wells=(
+            "well",
+            "nunique",
+        ),
+    )
+)
+
+
+plate_summary[
+    "plate_sem_overlap_percent"
+] = (
+    plate_summary[
+        "plate_std_overlap_percent"
+    ]
+    /
+    np.sqrt(
+        plate_summary[
+            "n_cells"
+        ]
+    )
+)
+
+
+# ============================================================
+# IMAGE-LEVEL SUMMARY
+# ============================================================
+
+image_summary = (
+    cell_summary
+    .groupby(
+        [
+            "peptide",
+            "plate",
+            "well",
+            "field",
+            "image_name",
+        ],
+        observed=True,
+        as_index=False,
+    )
+    .agg(
+        image_mean_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "mean",
+        ),
+        image_median_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "median",
+        ),
+        image_std_overlap_percent=(
+            PRIMARY_OVERLAP_METRIC,
+            "std",
+        ),
+        image_mean_within_distance_overlap_percent=(
+            "within_distance_overlap_percent",
+            "mean",
+        ),
+        mean_retained_puncta_per_cell=(
+            "n_retained_peptide_puncta",
+            "mean",
+        ),
+        n_cells=(
+            "cell_number",
+            "count",
+        ),
+    )
+)
+
+
+image_summary[
+    "image_sem_overlap_percent"
+] = (
+    image_summary[
+        "image_std_overlap_percent"
+    ]
+    /
+    np.sqrt(
+        image_summary[
+            "n_cells"
+        ]
+    )
+)
+
+
+# ============================================================
+# SAVE CSV OUTPUTS
+# ============================================================
+
+control_puncta_path = (
+    OUTPUT_FOLDER
+    / "negative_control_puncta.csv"
+)
+
+control_summary_path = (
+    OUTPUT_FOLDER
+    / "negative_control_summary_by_plate.csv"
+)
+
+plate_floor_path = (
+    OUTPUT_FOLDER
+    / "negative_control_intensity_floors.csv"
+)
+
+all_puncta_qc_path = (
+    OUTPUT_FOLDER
+    / "all_puncta_with_control_filter_status.csv"
+)
+
+filtering_summary_path = (
+    OUTPUT_FOLDER
+    / "puncta_filtering_summary.csv"
+)
+
+retained_puncta_path = (
+    OUTPUT_FOLDER
+    / "retained_peptide_puncta.csv"
+)
+
+cell_summary_path = (
+    OUTPUT_FOLDER
+    / "filtered_cell_overlap_summary.csv"
+)
+
+peptide_summary_path = (
+    OUTPUT_FOLDER
+    / "filtered_peptide_summary.csv"
+)
+
+plate_summary_path = (
+    OUTPUT_FOLDER
+    / "filtered_plate_summary.csv"
+)
+
+image_summary_path = (
+    OUTPUT_FOLDER
+    / "filtered_image_summary.csv"
+)
+
+
+control_puncta_df.to_csv(
+    control_puncta_path,
+    index=False,
+)
+
+control_summary.to_csv(
+    control_summary_path,
+    index=False,
+)
+
+plate_floor_df.to_csv(
+    plate_floor_path,
+    index=False,
+)
+
+puncta_df.to_csv(
+    all_puncta_qc_path,
+    index=False,
+)
+
+filtering_summary.to_csv(
+    filtering_summary_path,
+    index=False,
+)
+
+final_puncta_df.to_csv(
+    retained_puncta_path,
+    index=False,
+)
+
+cell_summary.to_csv(
+    cell_summary_path,
+    index=False,
+)
+
+peptide_summary.to_csv(
+    peptide_summary_path,
+    index=False,
+)
+
+plate_summary.to_csv(
+    plate_summary_path,
+    index=False,
+)
+
+image_summary.to_csv(
+    image_summary_path,
+    index=False,
+)
+
+
+# ============================================================
+# PLOT SUPPORT
+# ============================================================
+
+rng = np.random.default_rng(
+    RANDOM_SEED
+)
+
+x_positions = np.arange(
+    len(peptide_order)
+)
+
+
+unique_plates = sorted(
+    plate_summary[
+        "plate"
+    ]
+    .astype(str)
+    .unique()
+)
+
+
+if len(unique_plates) == 1:
+
+    plate_offsets = {
+        unique_plates[0]: 0.0
     }
 
-    if USE_FEATURE_ALLOWLIST:
-        features = [f for f in FEATURE_ALLOWLIST if f in df.columns]
+else:
+
+    plate_offsets = dict(
+        zip(
+            unique_plates,
+            np.linspace(
+                -PLATE_OFFSET_WIDTH,
+                PLATE_OFFSET_WIDTH,
+                len(unique_plates),
+            ),
+        )
+    )
+
+
+def add_cell_points(axis):
+    """
+    Add one jittered point for every retained peptide-positive cell.
+    """
+
+    for x_position, peptide in zip(
+        x_positions,
+        peptide_order,
+    ):
+
+        current_cells = cell_summary.loc[
+            cell_summary["peptide"]
+            == peptide
+        ]
+
+        jitter = rng.uniform(
+            low=-CELL_JITTER_WIDTH,
+            high=CELL_JITTER_WIDTH,
+            size=len(current_cells),
+        )
+
+        axis.scatter(
+            x_position + jitter,
+            current_cells[
+                PRIMARY_OVERLAP_METRIC
+            ],
+            s=CELL_POINT_SIZE,
+            alpha=0.35,
+            edgecolors="none",
+            zorder=3,
+        )
+
+
+def add_plate_points(axis):
+    """
+    Add one larger dark point per peptide and plate.
+    """
+
+    for x_position, peptide in zip(
+        x_positions,
+        peptide_order,
+    ):
+
+        current_plates = plate_summary.loc[
+            plate_summary["peptide"]
+            == peptide
+        ]
+
+        for row in current_plates.itertuples():
+
+            offset = plate_offsets[
+                str(row.plate)
+            ]
+
+            axis.scatter(
+                x_position + offset,
+                row.plate_mean_overlap_percent,
+                s=PLATE_POINT_SIZE,
+                marker="o",
+                facecolor="black",
+                edgecolor="white",
+                linewidth=1.0,
+                zorder=6,
+            )
+
+
+def format_axis(axis, title):
+    """
+    Apply common formatting to bar and violin plots.
+    """
+
+    axis.set_xticks(
+        x_positions
+    )
+
+    axis.set_xticklabels(
+        peptide_order,
+        rotation=45,
+        ha="right",
+    )
+
+    axis.set_xlabel(
+        "Peptide"
+    )
+
+    axis.set_ylabel(
+        Y_LABEL
+    )
+
+    axis.set_title(
+        title
+    )
+
+    axis.set_ylim(
+        bottom=0,
+        top=100,
+    )
+
+    axis.spines[
+        "top"
+    ].set_visible(False)
+
+    axis.spines[
+        "right"
+    ].set_visible(False)
+
+    axis.grid(
+        axis="y",
+        linestyle="--",
+        alpha=0.25,
+        zorder=0,
+    )
+
+    axis.scatter(
+        [],
+        [],
+        s=CELL_POINT_SIZE,
+        alpha=0.35,
+        label="Individual cell",
+    )
+
+    axis.scatter(
+        [],
+        [],
+        s=PLATE_POINT_SIZE,
+        facecolor="black",
+        edgecolor="white",
+        linewidth=1.0,
+        label="Plate mean",
+    )
+
+    axis.legend(
+        frameon=False,
+        loc="upper right",
+    )
+
+
+# ============================================================
+# BAR PLOT
+# ============================================================
+
+bar_means = []
+bar_sems = []
+
+
+for peptide in peptide_order:
+
+    current_summary = peptide_summary.loc[
+        peptide_summary["peptide"]
+        == peptide
+    ]
+
+    bar_means.append(
+        float(
+            current_summary[
+                "mean_overlap_percent"
+            ].iloc[0]
+        )
+    )
+
+    bar_sems.append(
+        float(
+            current_summary[
+                "sem_overlap_percent"
+            ].iloc[0]
+        )
+    )
+
+
+fig, ax = plt.subplots(
+    figsize=(
+        FIGURE_WIDTH,
+        FIGURE_HEIGHT,
+    )
+)
+
+
+ax.bar(
+    x_positions,
+    bar_means,
+    width=BAR_WIDTH,
+    alpha=0.35,
+    edgecolor="black",
+    linewidth=1.2,
+    zorder=1,
+)
+
+
+ax.errorbar(
+    x_positions,
+    bar_means,
+    yerr=bar_sems,
+    fmt="none",
+    ecolor="black",
+    elinewidth=1.2,
+    capsize=4,
+    capthick=1.2,
+    zorder=5,
+)
+
+
+add_cell_points(
+    ax
+)
+
+add_plate_points(
+    ax
+)
+
+
+format_axis(
+    ax,
+    "Peptide–LDL exact overlap + 2 px proximity after negative-control filtering",
+)
+
+
+fig.tight_layout()
+
+
+save_figure(
+    fig,
+    "negative_control_filtered_exact_plus_2px_barplot",
+)
+
+
+if SHOW_FIGURES:
+    plt.show()
+else:
+    plt.close(fig)
+
+
+# ============================================================
+# VIOLIN PLOT
+# ============================================================
+
+violin_values = []
+
+
+for peptide in peptide_order:
+
+    values = (
+        cell_summary.loc[
+            cell_summary["peptide"]
+            == peptide,
+            PRIMARY_OVERLAP_METRIC,
+        ]
+        .dropna()
+        .to_numpy(
+            dtype=float
+        )
+    )
+
+    if len(values) == 0:
+        raise RuntimeError(
+            f"No values were found for peptide {peptide}."
+        )
+
+    # Matplotlib violinplot needs at least two nonidentical
+    # values to estimate a density.
+    if len(values) == 1:
+
+        value = values[0]
+
+        density_values = np.array(
+            [
+                value - 1e-6,
+                value + 1e-6,
+            ]
+        )
+
+    elif np.std(values) == 0:
+
+        density_values = (
+            values
+            + np.linspace(
+                -1e-6,
+                1e-6,
+                len(values),
+            )
+        )
+
     else:
-        features = get_all_numeric_features(df, meta_cols=meta_cols)
 
-    logger.info(f'Conditions: {order}')
-    logger.info(f'Found {len(features)} numeric features to plot.')
-    logger.info(f'Stats test: {STAT_TEST}')
+        density_values = values
 
-    plot_all_features_by_condition(df, features, PLOT_DIR, order=order)
-
-    logger.info(f'Done. Plots saved in: {PLOT_DIR}')
-
-
-
-#additional plotting 
-
-# =========================
-# QUICK CIRCULARITY CLEAN + PLOT
-# =========================
-
-# =========================
-# QUICK CIRCULARITY  & nucleoli area CLEAN + PLOT + STATS
-# =========================
-
-feat = "nucleoli_skew_median"
-
-if feat in df.columns:
-    df_circ = df.copy()
-
-    # --- hard filter (always)
-    df_circ = df_circ[(df_circ[feat] >= 0) & (df_circ[feat] <= 1)]
-
-    # --- IQR filter
-    q1 = df_circ[feat].quantile(0.25)
-    q3 = df_circ[feat].quantile(0.75)
-    iqr = q3 - q1
-
-    lower = q1 - 1.5 * iqr
-    upper = q3 + 1.5 * iqr
-
-    df_circ = df_circ[(df_circ[feat] >= lower) & (df_circ[feat] <= upper)]
-
-    print(f"{feat}: {len(df)} → {len(df_circ)} after filtering")
-
-    # --- plot
-    fig, ax = plt.subplots(figsize=(8, 5))
-
-    sns.boxplot(
-    data=df_circ, x="condition", y=feat,
-    order=order,
-    color="lightgray",
-    showfliers=False,   # hides outlier dots (since you already filtered)
-    ax=ax,
-    zorder=1
+    violin_values.append(
+        density_values
     )
 
-    sns.stripplot(
-        data=df_circ, x="condition", y=feat,
-        order=order, color="black", alpha=0.45,
-        size=5, jitter=0.25, ax=ax, zorder=2
+
+fig, ax = plt.subplots(
+    figsize=(
+        FIGURE_WIDTH,
+        FIGURE_HEIGHT,
+    )
+)
+
+
+violin_parts = ax.violinplot(
+    violin_values,
+    positions=x_positions,
+    widths=VIOLIN_WIDTH,
+    showmeans=False,
+    showmedians=False,
+    showextrema=False,
+)
+
+
+for body in violin_parts[
+    "bodies"
+]:
+
+    body.set_alpha(
+        0.30
     )
 
-    # --- recompute stats on filtered data
-    pairwise_df = run_pairwise_stats(
-        df=df_circ,
-        feature=feat,
-        order=order,
-        condition_col="condition",
-        test=STAT_TEST,
-        min_n=MIN_N_PER_GROUP
+    body.set_edgecolor(
+        "black"
     )
 
-    # --- draw stats
-    add_pairwise_annotations(
-        ax=ax,
-        pairwise_df=pairwise_df,
-        order=order,
-        y_values=df_circ[feat].dropna().values
+    body.set_linewidth(
+        1.0
     )
 
-    ax.set_title(f"{feat} (outliers removed)")
-    ax.set_xlabel("")
-    ax.tick_params(axis="x", rotation=45)
-    sns.despine(ax=ax)
 
-    fig.tight_layout()
+# Add a horizontal mean line to each violin.
+for x_position, peptide in zip(
+    x_positions,
+    peptide_order,
+):
 
-    out = os.path.join(PLOT_DIR, f"{feat}_filtered_with_stats.png")
-    fig.savefig(out, dpi=300, bbox_inches="tight", pad_inches=0.1)
+    mean_value = float(
+        cell_summary.loc[
+            cell_summary["peptide"]
+            == peptide,
+            PRIMARY_OVERLAP_METRIC,
+        ].mean()
+    )
+
+    ax.hlines(
+        y=mean_value,
+        xmin=x_position - 0.20,
+        xmax=x_position + 0.20,
+        color="black",
+        linewidth=2.0,
+        zorder=5,
+    )
+
+
+add_cell_points(
+    ax
+)
+
+add_plate_points(
+    ax
+)
+
+
+format_axis(
+    ax,
+    "Distribution of peptide–LDL exact overlap + 2 px proximity after control filtering",
+)
+
+
+ax.plot(
+    [],
+    [],
+    color="black",
+    linewidth=2.0,
+    label="Overall cell mean",
+)
+
+
+handles, labels = (
+    ax.get_legend_handles_labels()
+)
+
+unique_legend = dict(
+    zip(
+        labels,
+        handles,
+    )
+)
+
+ax.legend(
+    unique_legend.values(),
+    unique_legend.keys(),
+    frameon=False,
+    loc="upper right",
+)
+
+
+fig.tight_layout()
+
+
+save_figure(
+    fig,
+    "negative_control_filtered_exact_plus_2px_violinplot",
+)
+
+
+if SHOW_FIGURES:
+    plt.show()
+else:
     plt.close(fig)
 
-    print(f"Saved filtered plot with stats -> {out}")
 
-    # --- also save the stats table for this feature
-    stats_out = os.path.join(PLOT_DIR, f"{feat}_filtered_stats.csv")
-    pairwise_df.to_csv(stats_out, index=False)
-    print(f"Saved stats -> {stats_out}")
+# ============================================================
+# PRINT RESULTS
+# ============================================================
 
-else:
-    print(f"{feat} not found in dataframe")
+print()
+print("=" * 70)
+print("NEGATIVE-CONTROL FILTERING COMPLETE")
+print("=" * 70)
 
-# just want to do ylim 
-feat = "nucleoli_skew_median"
+print()
+print(
+    f"Control-floor mode: "
+    f"{CONTROL_FLOOR_MODE}"
+)
 
-if feat in df.columns:
-    df_plot = df.copy()  # no filtering
+print(
+    f"Global fallback floor: "
+    f"{global_control_floor:.3f}"
+)
 
-    print(f"{feat}: using full dataset n={len(df_plot)}")
+print()
+print("Plate-specific negative-control floors:")
 
-    # --- plot
-    fig, ax = plt.subplots(figsize=(8, 5))
+print(
+    plate_floor_df[
+        [
+            "plate",
+            "control_intensity_floor",
+            "floor_source",
+            "controls_present",
+            "n_control_puncta",
+        ]
+    ].to_string(
+        index=False
+    )
+)
 
-    sns.boxplot(
-        data=df_plot, x="condition", y=feat,
-        order=order,
-        color="lightgray",
-        showfliers=False,   # purely visual, data still intact
-        ax=ax,
-        zorder=1
+print()
+print("Retained peptide-positive cells:")
+
+print(
+    cell_summary
+    .groupby(
+        "peptide",
+        observed=True,
+    )
+    .size()
+    .rename(
+        "n_cells"
+    )
+)
+
+print()
+print("Saved CSV files:")
+
+for csv_path in sorted(
+    OUTPUT_FOLDER.glob("*.csv")
+):
+    print(
+        f"  {csv_path.name}"
     )
 
-    sns.stripplot(
-        data=df_plot, x="condition", y=feat,
-        order=order, color="black", alpha=0.45,
-        size=5, jitter=0.25, ax=ax, zorder=2
-    )
-
-    # --- stats on FULL data
-    pairwise_df = run_pairwise_stats(
-        df=df_plot,
-        feature=feat,
-        order=order,
-        condition_col="condition",
-        test=STAT_TEST,
-        min_n=MIN_N_PER_GROUP
-    )
-
-    add_pairwise_annotations(
-        ax=ax,
-        pairwise_df=pairwise_df,
-        order=order,
-        y_values=df_plot[feat].dropna().values
-    )
-
-    # ✅ THIS IS THE ONLY THING YOU WANTED
-    ax.set_ylim(0, 30)
-
-    ax.set_title(f"{feat} (ylim capped)")
-    ax.set_xlabel("")
-    ax.tick_params(axis="x", rotation=45)
-    sns.despine(ax=ax)
-
-    fig.tight_layout()
-
-    out = os.path.join(PLOT_DIR, f"{feat}_ylim_capped.png")
-    fig.savefig(out, dpi=300, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-
-    print(f"Saved plot -> {out}")
-
-    # save stats
-    stats_out = os.path.join(PLOT_DIR, f"{feat}_stats.csv")
-    pairwise_df.to_csv(stats_out, index=False)
-    print(f"Saved stats -> {stats_out}")
-
-else:
-    print(f"{feat} not found in dataframe")
+print()
+print(
+    f"All outputs saved to: "
+    f"{OUTPUT_FOLDER}"
+)
