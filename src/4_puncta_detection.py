@@ -1,487 +1,775 @@
 """
-Detect and analyze features of puncta per cell
+Peptide–EEA1 puncta overlap analysis using Yen thresholding only for both
+peptide and EEA1 puncta, filename-derived metadata, configurable object
+filters, a global GP30 peptide-punctum intensity floor, and proof images.
+
+Expected filenames follow the merged convention, for example:
+- ARMIN-REP1.npy
+- ARMIN-REP1-SET1.npy
+- ARMIN-REP1-SET2.npy
+
+For SET filenames, the peptide remains ARMIN and the biological replicate
+remains REP1. SET1/SET2 only distinguish separately acquired source files.
+No peptide map or threshold-method CSV is used.
 """
 
-import os
-import importlib.util
-import sys
+from pathlib import Path
+import re
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
-import matplotlib.pyplot as plt
-from matplotlib_scalebar.scalebar import ScaleBar
-import skimage.io
-from skimage import measure, segmentation, morphology
-from skimage.morphology import remove_small_objects
-from scipy import stats
-from scipy.stats import skewtest
 from loguru import logger
-import functools
-# special import, path to script
-napari_utils_path = 'punctalyze-SRT/src/3_napari.py' # adjust as needed
-
-# load the module dynamically due to annoying file name
-spec = importlib.util.spec_from_file_location("napari", napari_utils_path)
-napari_utils = importlib.util.module_from_spec(spec)
-sys.modules["napari_utils"] = napari_utils
-spec.loader.exec_module(napari_utils)
-remove_saturated_cells = napari_utils.remove_saturated_cells
-
-logger.info('import ok')
-
-# plotting setup
-plt.rcParams.update({'font.size': 14})
-sns.set_palette('Paired')
-
-# --- configuration ---
-STD_THRESHOLD = 3.8 # number of standard deviations above the mean to set as threshold for puncta detection, adjust based on expected signal-to-noise in your images
-SAT_FRAC_CUTOFF = 0.01  # for consistency with remove_saturated_cells
-COI_1 = 0  # channel of interest for saturation check (e.g., 1 for channel 2) (puncta)
-COI_2 = 1  # secondary channel of interest for comparisons (other)
-COI_1_name = 'coilin'  # name of the first channel of interest, for plotting
-COI_2_name  = 'sumo1'  # name of the second channel of interest, for plotting
-SCALE_PX = (294.67/2720) # size of one pixel in units specified by the next constant
-#--- puncta shape filtering ---
-MIN_PUNCTA_SIZE = 3  # minimum size of puncta
-MAX_PUNCTA_SIZE = 300 #px, tune
-MIN_CIRCULARITY = 0.55 # 1.0 = perfect circle
-MAX_ECCENTRICITY = 0.9 # 0 = circle; 1 = line
-MIN_SOLIDITY = 0.7 #1 = solid; lower = ragged/fragmented 
-MIN_ASPECT_RATIO = 0.45   #minor/major; 1 is circle
-SHOW_SURVIVORS_ONLY = True #proofs show puncta masks after filtering
-
-# --- quantification region ---
-# options: "cell", "nucleus"
-QUANT_REGION = "nucleus"
-
-SCALE_UNIT = 'um'  # units for the scale bar
-image_folder = 'results/initial_cleanup/'
-mask_folder = 'results/napari_masking/'
-output_folder = 'results/summary_calculations/'
-proofs_folder = 'results/proofs/'
-
-for folder in [output_folder, proofs_folder]:
-    if not os.path.exists(folder):
-        os.mkdir(folder)
+from scipy import ndimage as ndi
+from skimage import filters, measure, morphology
 
 
-def feature_extractor(mask, properties=None):
-    if properties is None:
-        properties = [
-            'area', 'eccentricity', 'solidity', 'label',
-            'major_axis_length', 'minor_axis_length',
-            'perimeter', 'coords'
-        ]
-    props = measure.regionprops_table(mask, properties=properties)
-    return pd.DataFrame(props)
+# === CONFIG
 
 
-def load_images(image_folder):
+IMAGE_FOLDER = Path("results/initial_cleanup_merged")
+MASK_FOLDER = Path("results/napari_masking_merged")
+OUTPUT_FOLDER = Path("results/peptide_eea1_yen_only_global_gp30_v5")
+PROOF_FOLDER = OUTPUT_FOLDER / "proofs"
+OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+PROOF_FOLDER.mkdir(parents=True, exist_ok=True)
+
+TEST_MODE = False 
+TEST_N_IMAGES = 10
+TEST_IMAGE_NAMES = []  # exact stems; empty means first TEST_N_IMAGES
+
+PEPTIDE_CH = 1
+EEA1_CH = 2
+QUANT_REGION = "cell"  # "cell" or "nucleus"
+
+SMALL_SMOOTHING_SIGMA = 0.7
+PEPTIDE_BACKGROUND_SIGMA = 4.0
+EEA1_BACKGROUND_SIGMA = 4.0
+USE_BACKGROUND_SUBTRACTED_PEPTIDE = True
+USE_BACKGROUND_SUBTRACTED_EEA1 = True
+# Yen is the only thresholding method used for both puncta channels.
+YEN_MULTIPLIER = 2.0
+EEA1_YEN_MULTIPLIER = 1.0
+
+# The GP30 floor is calculated from all shape-filtered, Yen-detected GP30
+# puncta across all GP30 images, even in test mode. The single global floor is
+# the mean of those puncta's mean intensities.
+USE_GP30_AS_PEPTIDE_FLOOR = True
+FORCE_GP30_ZERO_PUNCTA = True
+
+PEPTIDE_FILTERS = {
+    "min_size": 4,
+    "max_size": 150,
+    "min_circularity": 0.20,
+    "min_solidity": 0.40,
+    "min_aspect_ratio": 0.15,
+    "max_eccentricity": 0.99,
+}
+
+# Edit these to tune EEA1 detection.
+EEA1_FILTERS = {
+    "min_size": 5,
+    "max_size": 250,
+    "min_circularity": 0.10,
+    "min_solidity": 0.30,
+    "min_aspect_ratio": 0.10,
+    "max_eccentricity": 1.00,
+}
+
+COLOCALIZATION_DISTANCE_PX = 2
+
+MAKE_PROOFS = True
+PROOF_AUTOSCALE = True
+PROOF_LOW_PERCENTILE = 1.0
+PROOF_HIGH_PERCENTILE = 99.8
+PROOF_CELL_BOUNDARY_COLOR = "yellow"
+PROOF_CELL_BOUNDARY_WIDTH = 0.7
+
+
+# ============================================================
+# METADATA AND LOOKUPS
+# ============================================================
+
+def clean_name(name):
+    return Path(str(name)).name.removesuffix(".npy").removesuffix("_mask")
+
+
+def parse_metadata(name):
+    base = clean_name(name).strip()
+    parts = [part.strip() for part in base.split("-") if part.strip()]
+    if not parts:
+        return None, None, None
+
+    peptide = parts[0].upper()
+    replicate = next(
+        (part.upper() for part in parts[1:] if re.fullmatch(r"REP\d+", part, re.I)),
+        "UNKNOWN",
+    )
+    field = next(
+        (
+            int(part)
+            for part in reversed(parts[1:])
+            if re.fullmatch(r"\d+", part)
+        ),
+        None,
+    )
+    return peptide, replicate, field
+
+
+def get_peptide_name(image_name, peptide_lookup=None):
+    peptide, _, _ = parse_metadata(image_name)
+    return peptide
+
+
+# ============================================================
+# LOADING AND PREPROCESSING
+# ============================================================
+
+def load_images():
     images = {}
-    for fn in os.listdir(image_folder):
-        if fn.endswith('.npy'):
-            name = fn.removesuffix('.npy')
-            images[name] = np.load(f'{image_folder}/{fn}')
+    for path in sorted(IMAGE_FOLDER.glob("*.npy")):
+        if path.name.endswith("_mask.npy"):
+            continue
+        try:
+            image = np.load(path, mmap_mode="r")
+        except Exception:
+            logger.exception(f"Could not load image: {path}")
+            continue
+        if image.ndim != 3 or image.shape[0] <= max(PEPTIDE_CH, EEA1_CH):
+            logger.warning(f"Skipping {path.name}: invalid shape {image.shape}")
+            continue
+        images[path.stem] = image
+    logger.info(f"Loaded {len(images)} images")
     return images
 
 
-def load_masks(mask_folder):
+def load_masks():
     masks = {}
-    for fn in os.listdir(mask_folder):
-        if fn.endswith('_mask.npy'):
-            name = fn.removesuffix('_mask.npy')
-            masks[name] = np.load(f'{mask_folder}/{fn}', allow_pickle=True)
+    for path in sorted(MASK_FOLDER.glob("*_mask.npy")):
+        name = path.name.removesuffix("_mask.npy")
+        try:
+            masks[name] = np.load(path, allow_pickle=True)
+        except Exception:
+            logger.exception(f"Could not load mask: {path}")
+    logger.info(f"Loaded {len(masks)} masks")
     return masks
 
-def build_quant_masks(masks, region="cell"):
-    """
-    Returns label masks defining the region in which puncta detection happens.
-    """
-    quant_masks = {}
 
-    for name, m in masks.items():
-        cell_mask, nuc_mask = m[0], m[1]
-
-        if region == "cell":
-            quant_masks[name] = cell_mask
-
-        elif region == "nucleus":
-            # ensure labeled nuclei (not just binary)
-            quant_masks[name] = morphology.label(nuc_mask > 0)
-
-        else:
-            raise ValueError(f"Unknown QUANT_REGION: {region}")
-
-    return quant_masks
-
-def generate_cytoplasm_masks(masks):
-    logger.info('removing nuclei from cell masks...')
-    cyto_masks = {}
-    for name, img in masks.items():
-        cell_mask, nuc_mask = img[0], img[1]
-        cell_bin = (cell_mask > 0).astype(int) # make binary masks
-        nuc_bin = (nuc_mask > 0).astype(int)
-
-        single_cyto = []
-        labels = np.unique(cell_mask)
-        if labels.size > 1:
-            for lbl in labels[labels != 0]:
-                cyto = np.where(cell_mask == lbl, cell_bin, 0)
-                cyto_minus_nuc = cyto & ~nuc_bin
-                if np.any(cyto_minus_nuc):
-                    single_cyto.append(np.where(cyto_minus_nuc, lbl, 0))
-                else:
-                    single_cyto.append(np.zeros_like(cell_mask, dtype=int))
-        else:
-            single_cyto.append(np.zeros_like(cell_mask, dtype=int))
-
-        cyto_masks[name] = sum(single_cyto)
-    logger.info('cytoplasm masks created.')
-    return cyto_masks
+def get_quant_mask(mask_array):
+    if mask_array.ndim == 2:
+        if QUANT_REGION != "cell":
+            raise ValueError("A 2D mask only supports QUANT_REGION='cell'")
+        return np.asarray(mask_array, dtype=np.int32)
+    if mask_array.ndim != 3:
+        raise ValueError(f"Unsupported mask shape: {mask_array.shape}")
+    if QUANT_REGION == "cell":
+        return np.asarray(mask_array[0], dtype=np.int32)
+    if QUANT_REGION == "nucleus":
+        return measure.label(np.asarray(mask_array[1]) > 0)
+    raise ValueError("QUANT_REGION must be 'cell' or 'nucleus'")
 
 
-def filter_saturated_images(images, cytoplasm_masks, masks):
-    logger.info('filtering saturated cells...')
-    filtered = {}
-    for name, img in images.items():
-        # Build a stack: [stain, coi, cytoplasm mask]
-        stack = np.stack([
-            img[COI_2], img[COI_1], cytoplasm_masks[name]
-        ])
-        # apply imported saturation check function
-        cells = remove_saturated_cells(
-            image_stack=stack,
-            mask_stack=masks[name],
-            COI=COI_1
+def preprocess_pair(name, image, mask_array):
+    mask = get_quant_mask(mask_array)
+    peptide_raw = np.asarray(image[PEPTIDE_CH], dtype=np.float32)
+    eea1_raw = np.asarray(image[EEA1_CH], dtype=np.float32)
+
+    if peptide_raw.shape != mask.shape or eea1_raw.shape != mask.shape:
+        logger.warning(
+            f"Skipping {name}: shape mismatch peptide={peptide_raw.shape}, "
+            f"EEA1={eea1_raw.shape}, mask={mask.shape}"
         )
-        filtered[name] = np.stack([img[COI_2], img[COI_1], cells])
-    logger.info('saturated cells filtered.')
-    return filtered
+        return None
 
-def collect_features(image_dict, STD_THRESHOLD=STD_THRESHOLD):
-    logger.info('collecting cell & puncta features...')
-    results = []
-    for name, img in image_dict.items():
-        coi2, coi1, mask = img
-        unique_cells = np.unique(mask)[1:]
-        contours = measure.find_contours((mask > 0).astype(int), 0.8)
-        contour = [c for c in contours if len(c) >= 100]
+    peptide_smoothed = filters.gaussian(
+        peptide_raw, sigma=SMALL_SMOOTHING_SIGMA, preserve_range=True
+    ).astype(np.float32)
+    eea1_smoothed = filters.gaussian(
+        eea1_raw, sigma=SMALL_SMOOTHING_SIGMA, preserve_range=True
+    ).astype(np.float32)
 
-        for lbl in unique_cells:
-            cell_mask = mask == lbl
-            coi1_vals = coi1[cell_mask]
-            mean_coi1 = coi1_vals.mean()
-            std_coi1 = coi1_vals.std()
+    peptide_background = filters.gaussian(
+        peptide_smoothed, sigma=PEPTIDE_BACKGROUND_SIGMA, preserve_range=True
+    )
+    peptide_enhanced = peptide_smoothed - peptide_background
+    peptide_enhanced[peptide_enhanced < 0] = 0
 
-            threshold = (std_coi1 * STD_THRESHOLD) + mean_coi1
-            binary = (coi1 > threshold) & cell_mask
+    eea1_background = filters.gaussian(
+        eea1_smoothed, sigma=EEA1_BACKGROUND_SIGMA, preserve_range=True
+    )
+    eea1_enhanced = eea1_smoothed - eea1_background
+    eea1_enhanced[eea1_enhanced < 0] = 0
 
-            puncta_labels = morphology.label(binary)
-            puncta_labels = remove_small_objects(puncta_labels, min_size=MIN_PUNCTA_SIZE)
+    return {
+        "peptide_raw": peptide_raw,
+        "peptide_smoothed": peptide_smoothed,
+        "peptide_enhanced": peptide_enhanced.astype(np.float32),
+        "eea1_raw": eea1_raw,
+        "eea1_smoothed": eea1_smoothed,
+        "eea1_enhanced": eea1_enhanced.astype(np.float32),
+        "mask": mask,
+    }
 
-            df_p = feature_extractor(puncta_labels).add_prefix('puncta_')
 
-            # --- size filter ---
-            if not df_p.empty:
-                size_keep = (
-                    (df_p['puncta_area'] >= MIN_PUNCTA_SIZE) &
-                    (df_p['puncta_area'] <= MAX_PUNCTA_SIZE)
-                )
-                kept_labels = df_p.loc[size_keep, 'puncta_label'].astype(int).to_numpy()
+def preprocess_all(images, masks):
+    common = sorted(set(images) & set(masks))
+    processed = {}
+    for i, name in enumerate(common, start=1):
+        logger.info(f"Preprocessing [{i}/{len(common)}] {name}")
+        data = preprocess_pair(name, images[name], masks[name])
+        if data is not None:
+            processed[name] = data
+    logger.info(f"Preprocessed {len(processed)} image/mask pairs")
+    return processed
 
-                puncta_labels = np.where(np.isin(puncta_labels, kept_labels), puncta_labels, 0)
-                puncta_labels = morphology.label(puncta_labels > 0)
 
-                df_p = feature_extractor(puncta_labels).add_prefix('puncta_')
+def choose_analysis_names(processed_names):
+    names = sorted(processed_names)
+    if not TEST_MODE:
+        return names
+    if TEST_IMAGE_NAMES:
+        requested = {clean_name(name) for name in TEST_IMAGE_NAMES}
+        selected = [name for name in names if name in requested]
+    else:
+        selected = names[:TEST_N_IMAGES]
+    logger.info(f"TEST_MODE: analyzing {len(selected)} images")
+    return selected
 
-            # --- shape filter ---
-            if not df_p.empty:
-                df_p['puncta_circularity'] = (4 * np.pi * df_p['puncta_area']) / (df_p['puncta_perimeter']**2 + 1e-9)
-                df_p['puncta_aspect_ratio'] = df_p['puncta_minor_axis_length'] / (df_p['puncta_major_axis_length'] + 1e-9)
 
-                shape_keep = (
-                    (df_p['puncta_circularity'] >= MIN_CIRCULARITY) &
-                    (df_p['puncta_eccentricity'] <= MAX_ECCENTRICITY) &
-                    (df_p['puncta_solidity'] >= MIN_SOLIDITY) &
-                    (df_p['puncta_aspect_ratio'] >= MIN_ASPECT_RATIO)
-                )
-                kept_labels = df_p.loc[shape_keep, 'puncta_label'].astype(int).to_numpy()
+# ============================================================
+# THRESHOLDING
+# ============================================================
 
-                puncta_labels = np.where(np.isin(puncta_labels, kept_labels), puncta_labels, 0)
-                puncta_labels = morphology.label(puncta_labels > 0)
+def get_peptide_analysis_image(data):
+    return data["peptide_enhanced"] if USE_BACKGROUND_SUBTRACTED_PEPTIDE else data["peptide_smoothed"]
 
-                df_p = feature_extractor(puncta_labels).add_prefix('puncta_')
 
-            # if nothing left after filtering, skip this cell
-            if df_p.empty:
+def get_eea1_analysis_image(data):
+    return data["eea1_enhanced"] if USE_BACKGROUND_SUBTRACTED_EEA1 else data["eea1_smoothed"]
+
+
+def calculate_gp30_floors(processed):
+    rows = []
+    gp30_punctum_means = []
+    for name, data in processed.items():
+        if get_peptide_name(name) != "GP30":
+            continue
+        _, replicate, field = parse_metadata(name)
+        image = get_peptide_analysis_image(data)
+        for cell_number in np.unique(data["mask"]):
+            if cell_number == 0:
                 continue
+            cell_mask = data["mask"] == cell_number
+            binary, yen_threshold = make_yen_binary(
+                image, cell_mask, YEN_MULTIPLIER
+            )
+            labels, puncta_df, _ = filter_binary(
+                binary, image, PEPTIDE_FILTERS
+            )
+            if puncta_df.empty:
+                continue
+            for row in puncta_df.itertuples():
+                mean_intensity = float(row.mean_intensity)
+                gp30_punctum_means.append(mean_intensity)
+                rows.append({
+                    "scope": "punctum",
+                    "image_name": name,
+                    "replicate": replicate,
+                    "field": field,
+                    "cell_number": int(cell_number),
+                    "punctum_label": int(row.label),
+                    "yen_threshold": yen_threshold,
+                    "punctum_mean_intensity": mean_intensity,
+                })
 
-            # --- intensity stats per punctum ---
-            stats_columns = [
-                'puncta_cv',
-                'puncta_skew',
-                'puncta_intensity_mean',
-                'puncta_intensity_mean_in_coi2'
-            ]
+    global_floor = (
+        float(np.mean(gp30_punctum_means))
+        if gp30_punctum_means
+        else np.nan
+    )
+    if np.isfinite(global_floor):
+        rows.append({
+            "scope": "global", "image_name": "", "replicate": "ALL",
+            "field": "", "cell_number": "", "punctum_label": "",
+            "yen_threshold": "", "punctum_mean_intensity": global_floor,
+        })
+    else:
+        raise RuntimeError(
+            "No shape-filtered GP30 puncta were detected with Yen, so the "
+            "global GP30 mean-punctum-intensity floor cannot be calculated."
+        )
 
-            stats_list = []
-            for _, row in df_p.iterrows():
-                p_mask = puncta_labels == row['puncta_label']
-                puncta_vals = coi1[p_mask]
-                cv = puncta_vals.std() / puncta_vals.mean() if puncta_vals.mean() != 0 else np.nan
-                skew_stat = skewtest(puncta_vals).statistic if len(puncta_vals) >= 8 else np.nan
-                mean_p = puncta_vals.mean()
-                mean_coi2 = coi2[p_mask].mean()
-                stats_list.append((cv, skew_stat, mean_p, mean_coi2))
-
-            df_stats = pd.DataFrame(stats_list, columns=stats_columns)
-
-            df = pd.concat([df_p.reset_index(drop=True), df_stats], axis=1)
-            df['image_name'], df['cell_number'] = name, lbl
-            df['cell_size'] = cell_mask.sum()
-            df['cell_std'] = std_coi1
-            df['cell_cv'] = std_coi1 / mean_coi1
-            df['cell_skew'] = skewtest(coi1_vals).statistic if len(coi1_vals) >= 8 else np.nan
-            df['cell_coi1_intensity_mean'] = mean_coi1
-            df['cell_coi2_intensity_mean'] = (coi2[cell_mask]).mean()
-            df['cell_coords'] = [contour] * len(df)
-
-            results.append(df)
-
-    logger.info('feature extraction done.')
-    return pd.concat(results, ignore_index=True) if results else pd.DataFrame()
+    pd.DataFrame(rows).to_csv(OUTPUT_FOLDER / "gp30_peptide_floors.csv", index=False)
+    logger.info(
+        f"Global GP30 floor: {global_floor} "
+        f"(mean of {len(gp30_punctum_means)} GP30 punctum means)"
+    )
+    return {}, global_floor
 
 
-def extra_puncta_features(df):
-    df = df.copy()  # avoid modifying in place
-    df['puncta_aspect_ratio'] = df['puncta_minor_axis_length'] / df['puncta_major_axis_length']
-    df['puncta_circularity'] = (4 * np.pi * df['puncta_area']) / (df['puncta_perimeter']**2 + 1e-9)
-    df['coi2_partition_coeff'] = df['puncta_intensity_mean_in_coi2'] / df['cell_coi2_intensity_mean']
-    df['coi1_partition_coeff'] = df['puncta_intensity_mean'] / df['cell_coi1_intensity_mean']
+def gp30_floor_for_image(name, replicate_floors, global_floor):
+    if not USE_GP30_AS_PEPTIDE_FLOOR:
+        return 0.0
+    return float(global_floor) if np.isfinite(global_floor) else 0.0
 
+
+def make_yen_binary(image, cell_mask, multiplier):
+    pixels = image[cell_mask]
+    pixels = pixels[np.isfinite(pixels)]
+
+    if pixels.size == 0:
+        return np.zeros_like(cell_mask, dtype=bool), np.nan
+
+    threshold = float(filters.threshold_yen(pixels)) * float(multiplier)
+    return (image > threshold) & cell_mask, threshold
+
+
+# ============================================================
+# OBJECT FILTERING
+# ============================================================
+
+def shape_table(labels, intensity_image=None):
+    properties = [
+        "label", "area", "perimeter", "eccentricity", "solidity",
+        "major_axis_length", "minor_axis_length", "centroid",
+    ]
+    if intensity_image is not None:
+        properties += ["mean_intensity", "max_intensity"]
+    df = pd.DataFrame(measure.regionprops_table(
+        labels, intensity_image=intensity_image, properties=properties
+    ))
+    if df.empty:
+        return df
+    df["circularity"] = 4 * np.pi * df["area"] / (df["perimeter"] ** 2 + 1e-9)
+    df["aspect_ratio"] = df["minor_axis_length"] / (df["major_axis_length"] + 1e-9)
     return df
 
 
-def aggregate_features_by_group(df, group_cols, agg_cols, agg_func='mean'):
-    """
-    Aggregate multiple columns by group and merge results into a single DataFrame.
-
-    Parameters:
-        df (pd.DataFrame): Input dataframe.
-        group_cols (list): Columns to group by.
-        agg_cols (list): Columns to aggregate.
-        agg_func (str or callable): Aggregation function, default is 'mean'.
-
-    Returns:
-        pd.DataFrame: Aggregated dataframe with group_cols and agg_cols.
-    """
-    grouped_dfs = []
-    for col in agg_cols:
-        agg_df = df.groupby(group_cols)[col].agg(agg_func).reset_index()
-        grouped_dfs.append(agg_df)
-
-    merged_df = functools.reduce(
-        lambda left, right: left.merge(right, on=group_cols),
-        grouped_dfs
+def filter_binary(binary, intensity_image, settings):
+    binary = morphology.remove_small_objects(
+        binary.astype(bool), min_size=settings["min_size"], connectivity=2
     )
-    return merged_df.reset_index(drop=True)
+    initial_labels = measure.label(binary, connectivity=2)
+    df = shape_table(initial_labels, intensity_image)
+    if df.empty:
+        return np.zeros_like(initial_labels, dtype=np.int32), df, 0
+
+    keep = (
+        (df["area"] >= settings["min_size"])
+        & (df["area"] <= settings["max_size"])
+        & (df["circularity"] >= settings["min_circularity"])
+        & (df["solidity"] >= settings["min_solidity"])
+        & (df["aspect_ratio"] >= settings["min_aspect_ratio"])
+        & (df["eccentricity"] <= settings["max_eccentricity"])
+    )
+    keep_labels = df.loc[keep, "label"].astype(int).to_numpy()
+    final_labels = measure.label(np.isin(initial_labels, keep_labels), connectivity=2)
+    return final_labels, shape_table(final_labels, intensity_image), int(initial_labels.max())
 
 
-# --- Proof Plotting ---
+def filter_labels_by_mean_intensity(labels, intensity_image, intensity_floor):
+    """Remove whole puncta whose mean intensity is at or below the floor."""
+    if not USE_GP30_AS_PEPTIDE_FLOOR or intensity_floor <= 0 or labels.max() == 0:
+        return labels, shape_table(labels, intensity_image)
+    df = shape_table(labels, intensity_image)
+    keep_labels = df.loc[
+        df["mean_intensity"] > intensity_floor, "label"
+    ].astype(int).to_numpy()
+    filtered = measure.label(np.isin(labels, keep_labels), connectivity=2)
+    return filtered, shape_table(filtered, intensity_image)
 
-def get_surviving_puncta_labels_for_image(puncta_img, mask_labels):
-    """
-    Returns a labeled puncta mask for the whole image AFTER size+shape filtering,
-    computed per object in mask_labels (each nucleus/cell).
-    """
-    out = np.zeros_like(puncta_img, dtype=int)
-    next_id = 1
 
-    for lbl in np.unique(mask_labels):
-        if lbl == 0:
+# ============================================================
+# DETECTION AND OVERLAP
+# ============================================================
+
+def detect_full_image(
+    name, data, peptide, replicate_floors, global_gp30,
+):
+    cell_labels = data["mask"]
+    peptide_image = get_peptide_analysis_image(data)
+    eea1_image = get_eea1_analysis_image(data)
+    gp30_floor = gp30_floor_for_image(name, replicate_floors, global_gp30)
+
+    peptide_full = np.zeros_like(cell_labels, dtype=np.int32)
+    eea1_full = np.zeros_like(cell_labels, dtype=np.int32)
+    peptide_next = 1
+    eea1_next = 1
+    peptide_thresholds = []
+    eea1_thresholds = []
+
+    for cell_number in np.unique(cell_labels):
+        if cell_number == 0:
             continue
+        cell_mask = cell_labels == cell_number
 
-        region = (mask_labels == lbl)
-        vals = puncta_img[region]
-        if vals.size == 0:
-            continue
-
-        mean_v = vals.mean()
-        std_v = vals.std()
-        thr = mean_v + STD_THRESHOLD * std_v
-
-        binary = (puncta_img > thr) & region
-        plab = morphology.label(binary)
-        plab = remove_small_objects(plab, min_size=MIN_PUNCTA_SIZE)
-
-        df_p = feature_extractor(plab).add_prefix("puncta_")
-        if df_p.empty:
-            continue
-
-        # size filter
-        size_keep = (
-            (df_p["puncta_area"] >= MIN_PUNCTA_SIZE) &
-            (df_p["puncta_area"] <= MAX_PUNCTA_SIZE)
-        )
-        kept = df_p.loc[size_keep, "puncta_label"].astype(int).to_numpy()
-        plab = np.where(np.isin(plab, kept), plab, 0)
-        plab = morphology.label(plab > 0)
-
-        df_p = feature_extractor(plab).add_prefix("puncta_")
-        if df_p.empty:
-            continue
-
-        # shape filter
-        df_p["puncta_circularity"] = (4 * np.pi * df_p["puncta_area"]) / (df_p["puncta_perimeter"]**2 + 1e-9)
-        df_p["puncta_aspect_ratio"] = df_p["puncta_minor_axis_length"] / (df_p["puncta_major_axis_length"] + 1e-9)
-
-        shape_keep = (
-            (df_p["puncta_circularity"] >= MIN_CIRCULARITY) &
-            (df_p["puncta_eccentricity"] <= MAX_ECCENTRICITY) &
-            (df_p["puncta_solidity"] >= MIN_SOLIDITY) &
-            (df_p["puncta_aspect_ratio"] >= MIN_ASPECT_RATIO)
-        )
-        kept = df_p.loc[shape_keep, "puncta_label"].astype(int).to_numpy()
-        plab = np.where(np.isin(plab, kept), plab, 0)
-        plab = morphology.label(plab > 0)
-
-        # merge into image-level labels (ensure unique IDs)
-        for k in np.unique(plab):
-            if k == 0:
-                continue
-            out[plab == k] = next_id
-            next_id += 1
-
-    return out
-def generate_proofs(df, image_dict):
-    """
-    3-panel proof:
-      (1) Other channel (coi2) raw
-      (2) Puncta channel (coi1) raw
-      (3) Puncta channel masked to quant region + region outlines + surviving puncta (red)
-    """
-    logger.info('Generating proof plots...')
-    for name, img in image_dict.items():
-
-        # image_dict values are np.stack([coi2, coi1, mask]) per filter_saturated_images()
-        coi2, coi1, mask = img
-
-        # region-limited image for panel 3
-        region_img = coi1 * (mask > 0)
-
-        # region outlines from mask (robust)
-        contours = measure.find_contours((mask > 0).astype(int), 0.8)
-        contours = [c for c in contours if len(c) >= 100]
-
-        fig, (ax0, ax1, ax2) = plt.subplots(1, 3, figsize=(15, 6))
-
-        # --- Panel 1: other channel ---
-        ax0.imshow(coi2, cmap='gray_r')
-        ax0.set_title(f'{COI_2_name} (other)')
-        ax0.axis('off')
-
-        # --- Panel 2: puncta channel raw ---
-        ax1.imshow(coi1, cmap='gray_r')
-        ax1.set_title(f'{COI_1_name} (puncta)')
-        ax1.axis('off')
-
-        # --- Panel 3: puncta channel within mask + outlines + survivors ---
-        ax2.imshow(region_img, cmap='gray_r')
-        for line in contours:
-            ax2.plot(line[:, 1], line[:, 0], c='k', lw=0.6)
-
-        n_survive = None
-        if SHOW_SURVIVORS_ONLY:
-            survivors = get_surviving_puncta_labels_for_image(coi1, mask)
-
-            # red outlines for surviving puncta
-            for c in measure.find_contours((survivors > 0).astype(float), 0.5):
-                ax2.plot(c[:, 1], c[:, 0], color='red', lw=1.0)
-
-            n_survive = (np.unique(survivors).size - 1)
-
-        ax2.set_title('Puncta in mask + survivors')
-        ax2.axis('off')
-
-        # --- scalebar (put on panel 2, raw puncta) ---
-        scalebar = ScaleBar(
-            SCALE_PX, SCALE_UNIT, location='lower right',
-            pad=0.3, sep=2, box_alpha=0, color='gray',
-            length_fraction=0.3
-        )
-        ax1.add_artist(scalebar)
-
-        # --- super title ---
-        if n_survive is not None:
-            fig.suptitle(f'{name} | survivors: {n_survive}', y=0.98)
+        if peptide == "GP30" and FORCE_GP30_ZERO_PUNCTA:
+            peptide_binary = np.zeros_like(cell_mask, dtype=bool)
+            peptide_threshold = np.inf
         else:
-            fig.suptitle(name, y=0.98)
+            peptide_binary, peptide_threshold = make_yen_binary(
+                peptide_image, cell_mask, YEN_MULTIPLIER
+            )
 
+        peptide_labels, _, _ = filter_binary(
+            peptide_binary, peptide_image, PEPTIDE_FILTERS
+        )
+        peptide_labels, _ = filter_labels_by_mean_intensity(
+            peptide_labels, peptide_image, gp30_floor
+        )
+        eea1_binary, eea1_threshold = make_yen_binary(
+            eea1_image, cell_mask, EEA1_YEN_MULTIPLIER
+        )
+        eea1_labels, _, _ = filter_binary(eea1_binary, eea1_image, EEA1_FILTERS)
+
+        if np.isfinite(peptide_threshold):
+            peptide_thresholds.append(peptide_threshold)
+        if np.isfinite(eea1_threshold):
+            eea1_thresholds.append(eea1_threshold)
+
+        for local_label in np.unique(peptide_labels):
+            if local_label == 0:
+                continue
+            peptide_full[peptide_labels == local_label] = peptide_next
+            peptide_next += 1
+
+        for local_label in np.unique(eea1_labels):
+            if local_label == 0:
+                continue
+            eea1_full[eea1_labels == local_label] = eea1_next
+            eea1_next += 1
+
+    representative_threshold = (
+        float(np.median(peptide_thresholds)) if peptide_thresholds else np.inf
+    )
+    representative_eea1_threshold = (
+        float(np.median(eea1_thresholds)) if eea1_thresholds else np.inf
+    )
+    return {
+        "peptide_labels": peptide_full,
+        "eea1_labels": eea1_full,
+        "peptide_threshold": representative_threshold,
+        "gp30_floor": gp30_floor,
+        "eea1_threshold": representative_eea1_threshold,
+    }
+
+
+def cell_overlap_metrics(peptide_labels, eea1_labels):
+    peptide_binary = peptide_labels > 0
+    eea1_binary = eea1_labels > 0
+    intersection = peptide_binary & eea1_binary
+    union = peptide_binary | eea1_binary
+    p = int(peptide_binary.sum())
+    l = int(eea1_binary.sum())
+    i = int(intersection.sum())
+    u = int(union.sum())
+    return {
+        "peptide_mask_pixels": p,
+        "eea1_mask_pixels": l,
+        "intersection_pixels": i,
+        "fraction_peptide_pixels_overlapping_eea1": i / p if p else np.nan,
+        "fraction_eea1_pixels_overlapping_peptide": i / l if l else np.nan,
+        "jaccard": i / u if u else np.nan,
+        "dice": 2 * i / (p + l) if p + l else np.nan,
+    }
+
+
+def puncta_rows_for_cell(
+    name, peptide, replicate, field, cell_number,
+    peptide_labels, eea1_labels, peptide_image, eea1_image,
+    peptide_threshold, gp30_floor, eea1_threshold,
+):
+    rows = []
+    eea1_binary = eea1_labels > 0
+    if COLOCALIZATION_DISTANCE_PX > 0:
+        size = 2 * COLOCALIZATION_DISTANCE_PX + 1
+        eea1_near = morphology.binary_dilation(
+            eea1_binary, footprint=np.ones((size, size), dtype=bool)
+        )
+    else:
+        eea1_near = eea1_binary
+
+    distance_to_eea1 = (
+        ndi.distance_transform_edt(~eea1_binary)
+        if eea1_binary.any()
+        else np.full(eea1_binary.shape, np.nan)
+    )
+
+    for region in measure.regionprops(peptide_labels, intensity_image=peptide_image):
+        p_mask = peptide_labels == region.label
+        exact = p_mask & eea1_binary
+        near = p_mask & eea1_near
+        exact_labels = np.unique(eea1_labels[exact]); exact_labels = exact_labels[exact_labels > 0]
+        near_labels = np.unique(eea1_labels[near]); near_labels = near_labels[near_labels > 0]
+        area = int(p_mask.sum())
+        exact_pixels = int(exact.sum())
+        near_pixels = int(near.sum())
+
+        rows.append({
+            "image_name": name,
+            "peptide": peptide,
+            "replicate": replicate,
+            "field": field,
+            "cell_number": int(cell_number),
+            "peptide_punctum_label": int(region.label),
+            "peptide_punctum_area_px": area,
+            "peptide_punctum_mean_intensity": region.mean_intensity,
+            "peptide_punctum_max_intensity": region.max_intensity,
+            "eea1_mean_inside_peptide_punctum": float(np.mean(eea1_image[p_mask])),
+            "eea1_max_inside_peptide_punctum": float(np.max(eea1_image[p_mask])),
+            "exact_overlap": exact_pixels > 0,
+            "within_distance_overlap": near_pixels > 0,
+            "exact_overlap_pixels": exact_pixels,
+            "within_distance_pixels": near_pixels,
+            "fraction_peptide_punctum_exact_overlap": exact_pixels / area,
+            "fraction_peptide_punctum_within_distance": near_pixels / area,
+            "nearest_eea1_distance_px": (
+                float(np.nanmin(distance_to_eea1[p_mask])) if eea1_binary.any() else np.nan
+            ),
+            "n_eea1_puncta_exactly_overlapping": len(exact_labels),
+            "n_eea1_puncta_within_distance": len(near_labels),
+            "peptide_threshold_method": "yen",
+            "peptide_yen_multiplier": YEN_MULTIPLIER,
+            "peptide_numeric_threshold": peptide_threshold,
+            "gp30_floor": gp30_floor,
+            "eea1_threshold_method": "yen",
+            "eea1_yen_multiplier": EEA1_YEN_MULTIPLIER,
+            "eea1_threshold": eea1_threshold,
+        })
+    return rows
+
+
+def analyze(
+    processed, analysis_names, replicate_floors, global_gp30,
+):
+    puncta_rows = []
+    cell_rows = []
+    detections = {}
+    eea1_threshold_rows = []
+
+    for i, name in enumerate(analysis_names, start=1):
+        data = processed[name]
+        peptide = get_peptide_name(name)
+        if peptide is None:
+            logger.warning(f"Skipping {name}: peptide could not be parsed")
+            continue
+        logger.info(
+            f"[{i}/{len(analysis_names)}] {name} | {peptide} | "
+            f"peptide Yen x {YEN_MULTIPLIER} | "
+            f"EEA1 Yen x {EEA1_YEN_MULTIPLIER}"
+        )
+        detection = detect_full_image(
+            name, data, peptide, replicate_floors, global_gp30,
+        )
+        detections[name] = detection
+
+        _, replicate, field = parse_metadata(name)
+        eea1_threshold_rows.append({
+            "image_name": name,
+            "replicate": replicate,
+            "field": field,
+            "method": "yen",
+            "multiplier": EEA1_YEN_MULTIPLIER,
+            "threshold": detection["eea1_threshold"],
+            "analysis_image": (
+                "background_subtracted" if USE_BACKGROUND_SUBTRACTED_EEA1 else "smoothed_raw"
+            ),
+        })
+
+        p_full = detection["peptide_labels"]
+        l_full = detection["eea1_labels"]
+        p_image = get_peptide_analysis_image(data)
+        l_image = get_eea1_analysis_image(data)
+        cell_labels = data["mask"]
+
+        for cell_number in np.unique(cell_labels):
+            if cell_number == 0:
+                continue
+            cell_mask = cell_labels == cell_number
+            p_labels = measure.label((p_full > 0) & cell_mask, connectivity=2)
+            l_labels = measure.label((l_full > 0) & cell_mask, connectivity=2)
+            p_df = shape_table(p_labels, p_image)
+            l_df = shape_table(l_labels, l_image)
+
+            current = puncta_rows_for_cell(
+                name, peptide, replicate, field, cell_number,
+                p_labels, l_labels, p_image, l_image,
+                detection["peptide_threshold"], detection["gp30_floor"],
+                detection["eea1_threshold"],
+            )
+            puncta_rows.extend(current)
+
+            n_peptide = len(p_df)
+            n_eea1 = len(l_df)
+            n_exact = sum(row["exact_overlap"] for row in current)
+            n_near = sum(row["within_distance_overlap"] for row in current)
+
+            row = {
+                "image_name": name,
+                "peptide": peptide,
+                "replicate": replicate,
+                "field": field,
+                "cell_number": int(cell_number),
+                "cell_area_px": int(cell_mask.sum()),
+                "n_peptide_puncta": n_peptide,
+                "n_eea1_puncta": n_eea1,
+                "n_peptide_puncta_exact_overlap": n_exact,
+                "n_peptide_puncta_within_distance": n_near,
+                "fraction_peptide_puncta_exact_overlap": n_exact / n_peptide if n_peptide else np.nan,
+                "fraction_peptide_puncta_within_distance": n_near / n_peptide if n_peptide else np.nan,
+                "cell_mean_peptide_raw_intensity": float(np.mean(data["peptide_raw"][cell_mask])),
+                "cell_mean_eea1_raw_intensity": float(np.mean(data["eea1_raw"][cell_mask])),
+                "peptide_threshold_method": "yen",
+                "peptide_yen_multiplier": YEN_MULTIPLIER,
+                "peptide_numeric_threshold": detection["peptide_threshold"],
+                "gp30_floor": detection["gp30_floor"],
+                "eea1_threshold_method": "yen",
+                "eea1_yen_multiplier": EEA1_YEN_MULTIPLIER,
+                "eea1_threshold": detection["eea1_threshold"],
+            }
+            row.update(cell_overlap_metrics(p_labels, l_labels))
+            cell_rows.append(row)
+
+    pd.DataFrame(eea1_threshold_rows).to_csv(
+        OUTPUT_FOLDER / "eea1_thresholds.csv", index=False
+    )
+    return pd.DataFrame(puncta_rows), pd.DataFrame(cell_rows), detections
+
+
+# ============================================================
+# PROOFS
+# ============================================================
+
+def display_limits(image, cell_labels):
+    if not PROOF_AUTOSCALE:
+        return None, None
+    pixels = image[cell_labels > 0]
+    pixels = pixels[np.isfinite(pixels)]
+    if pixels.size == 0:
+        return None, None
+    vmin, vmax = np.percentile(pixels, [PROOF_LOW_PERCENTILE, PROOF_HIGH_PERCENTILE])
+    if vmax <= vmin:
+        vmax = vmin + 1.0
+    return float(vmin), float(vmax)
+
+
+def draw_cell_boundaries(axis, cell_labels):
+    for cell_number in np.unique(cell_labels):
+        if cell_number == 0:
+            continue
+        for contour in measure.find_contours((cell_labels == cell_number).astype(float), 0.5):
+            axis.plot(
+                contour[:, 1], contour[:, 0],
+                color=PROOF_CELL_BOUNDARY_COLOR,
+                linewidth=PROOF_CELL_BOUNDARY_WIDTH,
+            )
+
+
+def show_raw(axis, image, cell_labels):
+    vmin, vmax = display_limits(image, cell_labels)
+    axis.imshow(image, cmap="gray", vmin=vmin, vmax=vmax)
+    draw_cell_boundaries(axis, cell_labels)
+
+
+def draw_contours(axis, binary, color, linewidth):
+    for contour in measure.find_contours(binary.astype(float), 0.5):
+        axis.plot(contour[:, 1], contour[:, 0], color=color, linewidth=linewidth)
+
+
+def generate_proofs(processed, analysis_names, detections):
+    if not MAKE_PROOFS:
+        return
+
+    for i, name in enumerate(analysis_names, start=1):
+        if name not in detections:
+            continue
+        data = processed[name]
+        detection = detections[name]
+        peptide = get_peptide_name(name)
+        cell_labels = data["mask"]
+        p_binary = detection["peptide_labels"] > 0
+        l_binary = detection["eea1_labels"] > 0
+        exact = p_binary & l_binary
+
+        fig, axes = plt.subplots(1, 4, figsize=(20, 5))
+        show_raw(axes[0], data["peptide_raw"], cell_labels)
+        axes[0].set_title(f"Peptide raw: {peptide}")
+
+        show_raw(axes[1], data["eea1_raw"], cell_labels)
+        axes[1].set_title("EEA1 raw")
+
+        show_raw(axes[2], data["peptide_raw"], cell_labels)
+        draw_contours(axes[2], p_binary, "red", 0.8)
+        axes[2].set_title(f"Peptide puncta: {detection['peptide_labels'].max()}")
+
+        show_raw(axes[3], data["eea1_raw"], cell_labels)
+        draw_contours(axes[3], l_binary, "cyan", 0.8)
+        draw_contours(axes[3], exact, "red", 1.2)
+        axes[3].set_title(f"EEA1 puncta: {detection['eea1_labels'].max()} + exact overlap")
+
+        for axis in axes:
+            axis.axis("off")
+
+        fig.suptitle(
+            f"{name} | {peptide}: Yen x {YEN_MULTIPLIER} | "
+            f"peptide threshold={detection['peptide_threshold']:.2f} | "
+            f"GP30 floor={detection['gp30_floor']:.2f} | "
+            f"EEA1 Yen x {EEA1_YEN_MULTIPLIER} "
+            f"threshold={detection['eea1_threshold']:.2f}"
+        )
         fig.tight_layout()
-        fig.savefig(f'{proofs_folder}{name}_proof.png', dpi=300, bbox_inches='tight')
+        fig.savefig(PROOF_FOLDER / f"{name}_proof.png", dpi=250, bbox_inches="tight")
         plt.close(fig)
+        logger.info(f"Saved proof [{i}/{len(analysis_names)}]: {name}")
 
-    logger.info('proofs saved.')
 
-if __name__ == '__main__':
-    logger.info('loading images and masks...')
-    images = load_images(image_folder)
-    masks = load_masks(mask_folder)
+# ============================================================
+# VALIDATION AND MAIN
+# ============================================================
 
-    # # -- generate and filter cytoplasm masks ---
-    # cyto_masks = generate_cytoplasm_masks(masks)
-    # filtered = filter_saturated_images(images, cyto_masks, masks)
+def save_metadata_table(common_names):
+    rows = []
+    for name in common_names:
+        peptide, replicate, field = parse_metadata(name)
+        rows.append({
+            "image_name": name,
+            "replicate": replicate,
+            "field": field,
+            "peptide": peptide,
+            "parse_ok": peptide is not None and replicate is not None,
+        })
+    df = pd.DataFrame(rows)
+    df.to_csv(OUTPUT_FOLDER / "metadata_parsing_check.csv", index=False)
+    return df
 
-    # -- OR collect and filter cell masks ---
-    quant_masks = build_quant_masks(masks, QUANT_REGION)
-    filtered = filter_saturated_images(images, quant_masks, masks)
 
-    # --- feature extraction ---
-    features = collect_features(filtered)
-    if features.empty:
-        logger.warning("No puncta detected after filtering; nothing to save/plot.")
-        sys.exit(0)
-    features = extra_puncta_features(features)
+def main():
+    images = load_images()
+    masks = load_masks()
 
-    # --- generate proofs ---
-    generate_proofs(features, filtered)
-    logger.info('proofs complete.')
+    common_names = sorted(set(images) & set(masks))
+    if not common_names:
+        raise RuntimeError("No matched image/mask pairs found")
 
-    # --- data wrangling ---
-    logger.info('starting data wrangling and saving...')
-   
-    # features['condition'] = features['image_name'].str.split('-').str[0]
-    # features['rep'] = features['image_name'].str.split('-').str[-2]
+    save_metadata_table(common_names)
 
-    cols = features.columns.tolist()
-    cols = [item for item in cols if '_coords' not in item]
-    cols = ['puncta_area', 'puncta_eccentricity', 'puncta_aspect_ratio',
-            'puncta_circularity', 'puncta_cv', 'puncta_skew',
-            'coi2_partition_coeff', 'coi1_partition_coeff', 'cell_std',
-            'cell_cv', 'cell_skew']
-    
-    # # remove outliers based on z-score
-    # features = features[(np.abs(stats.zscore(features[cols[:-1]])) < 3).all(axis=1)]
+    # All images are preprocessed so GP30 controls are available in test mode.
+    processed = preprocess_all(images, masks)
+    if not processed:
+        raise RuntimeError("No images survived preprocessing")
 
-    # --- data trimming and saving ---
-    # trim off coordinates used for proofs, save the main features dataframe
-    cols_to_drop = [col for col in features.columns if '_coords' in col]
-    features = features.drop(columns=cols_to_drop)
-    features.to_csv(f'{output_folder}puncta_features.csv', index=False)
+    analysis_names = choose_analysis_names(processed.keys())
+    replicate_floors, global_gp30 = calculate_gp30_floors(processed)
+    puncta_df, cell_df, detections = analyze(
+        processed, analysis_names, replicate_floors, global_gp30,
+    )
 
-    # # save averages per biological replicate
-    # rep_df = aggregate_features_by_group(features, ['condition', 'rep'], cols)
-    # rep_df.to_csv(f'{output_folder}puncta_features_reps.csv', index=False)
+    puncta_df.to_csv(OUTPUT_FOLDER / "peptide_eea1_puncta_features.csv", index=False)
+    cell_df.to_csv(OUTPUT_FOLDER / "peptide_eea1_cell_summary.csv", index=False)
+    generate_proofs(processed, analysis_names, detections)
 
-    # save features normalized to cell intensity of channel of interest
-    df_norm = features.copy()
-    for col in cols:
-        df_norm[col] /= df_norm['cell_coi1_intensity_mean']
-    df_norm.to_csv(f'{output_folder}puncta_features_normalized.csv', index=False)
+    logger.info(f"Saved outputs to: {OUTPUT_FOLDER}")
+    logger.info("Pipeline complete")
 
-    # # save normalized averages per biological replicate
-    # rep_norm_df = aggregate_features_by_group(df_norm, ['condition', 'tag', 'rep'], cols)
-    # rep_norm_df.to_csv(f'{output_folder}puncta_features_normalized_reps.csv', index=False)
 
-    logger.info('data wrangling and saving complete.')
-    logger.info('pipeline complete.')
+if __name__ == "__main__":
+    main()
