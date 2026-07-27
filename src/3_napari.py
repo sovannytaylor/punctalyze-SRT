@@ -1,174 +1,537 @@
 """
-Quality control: use napari to validate Cellpose-generated masks.
+Quality control: use napari to validate individually saved
+Cellpose-generated cell masks.
 """
 
 import os
 import numpy as np
 from skimage.segmentation import clear_border
-from skimage.io import imread
 from loguru import logger
 import napari
 from qtpy.QtWidgets import QApplication
 
-logger.info('import ok')
 
+logger.info("import ok")
+
+
+# ============================================================
 # configuration
-image_folder = 'results/initial_cleanup/'
-mask_folder = 'results/cellpose_masking/'
-output_folder = 'results/napari_masking/'
-mask_filename = 'cellpose_cellmasks.npy'
+# ============================================================
+
+image_folder = "results/initial_cleanup-02/"
+mask_folder = "results/cellpose_masking-02/"
+output_folder = "results/napari_masking-02/"
+
+# Individual Cellpose masks are named:
+# GR30_rep1_cellmask.npy
+MASK_SUFFIX = "_cellmask.npy"
+
 SATURATION_THRESHOLD = 60000
 SATURATION_FRAC_CUTOFF = 0.05
-NUCLEUS_AREA_THRESHOLD = 8000
+
 BORDER_BUFFER_SIZE = 10
-COI = 0 # channel of interest for saturation check (e.g., 1 for channel 2)
-FLUORO_INTENSITY_THRESHOLD = 200  # threshold for significant fluorescence intensity in COI
-FLUORO_FRACTION_CUTOFF = 0.1  # fraction of pixels in a cell that must be above the threshold to keep it
+
+# Channel of interest for saturation and fluorescence checks.
+# 0 means the first channel.
+COI = 0
+
+FLUORO_INTENSITY_THRESHOLD = 200
+
+FLUORO_FRACTION_CUTOFF = 0.1
+
+# Set to 1 for testing.
+# Set to None to process every image.
+TEST_N_IMAGES = 1
 
 
-# Setup
+# ============================================================
+# setup
+# ============================================================
+
 def ensure_output_folder(path):
-    os.makedirs(path, exist_ok=True)
+    os.makedirs(
+        path,
+        exist_ok=True,
+    )
 
 
+# ============================================================
 # IO
+# ============================================================
+
 def load_images(image_folder):
-    return {
-        fname.replace('.npy', ''): np.load(os.path.join(image_folder, fname))
-        for fname in os.listdir(image_folder) if fname.endswith('.npy')
-    }
+    """
+    Load individually saved image arrays.
+
+    Expected image shape:
+        (channels, height, width)
+    """
+
+    images = {}
+
+    for fname in sorted(os.listdir(image_folder)):
+        if not fname.endswith(".npy"):
+            continue
+
+        image_name = fname.replace(
+            ".npy",
+            "",
+        )
+
+        image_path = os.path.join(
+            image_folder,
+            fname,
+        )
+
+        image = np.load(
+            image_path
+        )
+
+        if image.ndim != 3:
+            logger.warning(
+                f"Skipping {fname}: expected a (C, Y, X) image, "
+                f"but found shape {image.shape}"
+            )
+            continue
+
+        images[image_name] = image
+
+        logger.info(
+            f"Loaded image: {image_name} | "
+            f"shape={image.shape}"
+        )
+
+    return images
 
 
-def load_masks(mask_path, image_keys):
-    all_masks = np.load(mask_path)
-    return {
-        image_name: all_masks[i, :, :]
-        for i, image_name in enumerate(image_keys)
-    }
+def load_masks(mask_folder):
+    """
+    Load individually saved Cellpose masks.
+
+    Expected filenames:
+        GR30_rep1_cellmask.npy
+
+    Returns
+    -------
+    dict
+        Keys match the corresponding image names:
+        {
+            "GR30_rep1": 2D mask,
+            ...
+        }
+    """
+
+    masks = {}
+
+    for fname in sorted(os.listdir(mask_folder)):
+        if not fname.endswith(MASK_SUFFIX):
+            continue
+
+        image_name = fname[
+            :-len(MASK_SUFFIX)
+        ]
+
+        mask_path = os.path.join(
+            mask_folder,
+            fname,
+        )
+
+        mask = np.load(
+            mask_path
+        )
+
+        # Handle an unnecessary singleton dimension, if present.
+        if mask.ndim == 3 and mask.shape[0] == 1:
+            mask = mask[0]
+
+        if mask.ndim != 2:
+            logger.warning(
+                f"Skipping {fname}: expected a 2D mask, "
+                f"but found shape {mask.shape}"
+            )
+            continue
+
+        masks[image_name] = mask.astype(
+            np.int32,
+            copy=False,
+        )
+
+        logger.info(
+            f"Loaded mask: {image_name} | "
+            f"shape={mask.shape}"
+        )
+
+    return masks
 
 
-def save_mask(image_name, mask_stack):
-    out_path = os.path.join(output_folder, f'{image_name}_mask.npy')
-    np.save(out_path, mask_stack)
-    logger.info(f'Mask saved: {out_path}')
+def save_mask(
+    image_name,
+    cell_mask,
+):
+    """
+    Save the edited 2D cell mask.
+    """
+
+    out_path = os.path.join(
+        output_folder,
+        f"{image_name}_mask.npy",
+    )
+
+    np.save(
+        out_path,
+        cell_mask.astype(np.int32),
+    )
+
+    logger.info(
+        f"Mask saved: {out_path} | "
+        f"shape={cell_mask.shape}"
+    )
 
 
-# Mask Filtering
-def remove_saturated_cells(image_stack, mask_stack, COI=COI):
-    '''Remove masks for saturated cells based on intensity threshold.'''
-    raw = image_stack[COI, :, :]
-    cells = mask_stack[0, :, :]
+# ============================================================
+# mask filtering
+# ============================================================
 
-    valid_labels = []
-    for label in np.unique(cells)[1:]:
-        pixel_mask = (cells == label)
-        pixel_count = np.count_nonzero(pixel_mask)
-        saturated = np.count_nonzero(raw[pixel_mask] > SATURATION_THRESHOLD)
-        if saturated / pixel_count < SATURATION_FRAC_CUTOFF:
-            valid_labels.append(label)
+def remove_saturated_cells(
+    image_stack,
+    cells_mask,
+    COI=COI,
+):
+    """
+    Remove masks for saturated cells based on intensity threshold.
+    """
 
-    filtered_cells = np.where(np.isin(cells, valid_labels), cells, 0)
-    return filtered_cells
+    raw = image_stack[
+        COI,
+        :,
+        :,
+    ]
 
-
-def filter_cells_by_fluoro_expression(image_stack, cells_mask):
-    """Keep only cells with significant fluoro signal."""
-    fluoro = image_stack[COI, :, :]
     valid_labels = []
 
     for label in np.unique(cells_mask)[1:]:
-        mask = (cells_mask == label)
-        pixel_count = np.count_nonzero(mask)
+        pixel_mask = cells_mask == label
 
-        fluoro_pixels = fluoro[mask]
-        bright_pixels = np.count_nonzero(fluoro_pixels > FLUORO_INTENSITY_THRESHOLD)
+        pixel_count = np.count_nonzero(
+            pixel_mask
+        )
 
-        if bright_pixels / pixel_count > FLUORO_FRACTION_CUTOFF:
-            valid_labels.append(label)
+        if pixel_count == 0:
+            continue
 
-    filtered_cells = np.where(np.isin(cells_mask, valid_labels), cells_mask, 0)
-    return filtered_cells
+        saturated = np.count_nonzero(
+            raw[pixel_mask] > SATURATION_THRESHOLD
+        )
+
+        saturated_fraction = (
+            saturated / pixel_count
+        )
+
+        if saturated_fraction < SATURATION_FRAC_CUTOFF:
+            valid_labels.append(
+                label
+            )
+
+    filtered_cells = np.where(
+        np.isin(
+            cells_mask,
+            valid_labels,
+        ),
+        cells_mask,
+        0,
+    )
+
+    return filtered_cells.astype(
+        np.int32,
+        copy=False,
+    )
+
+
+def filter_cells_by_fluoro_expression(
+    image_stack,
+    cells_mask,
+):
+    """
+    Keep only cells with significant fluorescence signal.
+    """
+
+    fluoro = image_stack[
+        COI,
+        :,
+        :,
+    ]
+
+    valid_labels = []
+
+    for label in np.unique(cells_mask)[1:]:
+        pixel_mask = cells_mask == label
+
+        pixel_count = np.count_nonzero(
+            pixel_mask
+        )
+
+        if pixel_count == 0:
+            continue
+
+        fluoro_pixels = fluoro[
+            pixel_mask
+        ]
+
+        bright_pixels = np.count_nonzero(
+            fluoro_pixels
+            > FLUORO_INTENSITY_THRESHOLD
+        )
+
+        bright_fraction = (
+            bright_pixels / pixel_count
+        )
+
+        if bright_fraction > FLUORO_FRACTION_CUTOFF:
+            valid_labels.append(
+                label
+            )
+
+    filtered_cells = np.where(
+        np.isin(
+            cells_mask,
+            valid_labels,
+        ),
+        cells_mask,
+        0,
+    )
+
+    return filtered_cells.astype(
+        np.int32,
+        copy=False,
+    )
 
 
 def remove_border_objects(mask):
-    return clear_border(mask, buffer_size=BORDER_BUFFER_SIZE)
+    """
+    Remove cells touching the edge or border buffer.
+    """
+
+    return clear_border(
+        mask,
+        buffer_size=BORDER_BUFFER_SIZE,
+    )
 
 
-def filter_small_nuclei(nuclei_mask):
-    new_mask = nuclei_mask.copy()
-    for label in np.unique(nuclei_mask)[1:]:
-        area = np.count_nonzero(nuclei_mask == label)
-        if area < NUCLEUS_AREA_THRESHOLD:
-            new_mask[new_mask == label] = 0
-    return new_mask
+def filter_masks_auto(
+    image_stack,
+    cells_mask,
+    filter_fluoro=False,
+):
+    """
+    Apply automatic filtering to the 2D cell mask.
+    """
 
+    cells_filtered = remove_saturated_cells(
+        image_stack,
+        cells_mask,
+    )
 
-def filter_masks_auto(image_stack, mask_stack, filter_fluoro=False):
-    cells, nuclei = mask_stack[0], mask_stack[1]
-
-    cells_filtered = remove_saturated_cells(image_stack, mask_stack)
-    cells_filtered = remove_border_objects(cells_filtered)
+    cells_filtered = remove_border_objects(
+        cells_filtered
+    )
 
     if filter_fluoro:
-        cells_filtered = filter_cells_by_fluoro_expression(image_stack, cells_filtered)
+        cells_filtered = filter_cells_by_fluoro_expression(
+            image_stack,
+            cells_filtered,
+        )
 
-    intra_nuclei = np.where(cells_filtered > 0, nuclei, 0)
-    filtered_nuclei = filter_small_nuclei(intra_nuclei)
+    return cells_filtered.astype(
+        np.int32,
+        copy=False,
+    )
 
-    return np.stack([cells_filtered, filtered_nuclei])
 
+# ============================================================
+# manual QC
+# ============================================================
 
-# Manual QC
-def validate_with_napari(image_stack, image_name, mask_stack):
-    """Launch napari, allow user to edit masks, then save upon exit."""
+def validate_with_napari(
+    image_stack,
+    image_name,
+    cells_mask,
+):
+    """
+    Launch Napari, allow the cell mask to be edited, and save it
+    after the window closes.
+
+    The fluorescence image remains one (C, Y, X) image layer.
+    Napari therefore displays the channel axis as a slider, allowing
+    you to move through the channels individually.
+    """
+
     app = QApplication.instance()
+
     if not app:
         app = QApplication([])
 
     viewer = napari.Viewer()
-    viewer.add_image(image_stack, name='image_stack')
-    viewer.add_labels(mask_stack[0], name='cells')
-    viewer.add_labels(mask_stack[1], name='nuclei')
 
-    # Show and block until window closed
+    # Keep the channels together as one stack.
+    # Do not use channel_axis=0 here.
+    viewer.add_image(
+        image_stack,
+        name="image_stack",
+    )
+
+    # Only one mask layer: cells.
+    viewer.add_labels(
+        cells_mask,
+        name="cells",
+    )
+
+    # Show and block until the window closes.
     viewer.window._qt_window.show()
     app.exec_()
 
-    # After closing the window, get edited data
-    cells = viewer.layers['cells'].data
-    nuclei = viewer.layers['nuclei'].data
+    # Retrieve the edited 2D cell mask.
+    cells = np.asarray(
+        viewer.layers["cells"].data
+    )
 
-    out_stack = np.stack([cells, nuclei])
-    save_mask(image_name, out_stack)
-    return out_stack
+    save_mask(
+        image_name,
+        cells,
+    )
+
+    return cells
 
 
-# Main QC Pipeline
-def run_qc_pipeline(filter_fluoro=False):
-    ensure_output_folder(output_folder)
+# ============================================================
+# main QC pipeline
+# ============================================================
 
-    images = load_images(image_folder)
-    masks = load_masks(os.path.join(mask_folder, mask_filename), images.keys())
+def run_qc_pipeline(
+    filter_fluoro=False,
+):
+    ensure_output_folder(
+        output_folder
+    )
 
-    logger.info('starting automated mask filtering')
-    filtered_masks = {
-        name: filter_masks_auto(image, masks[name], filter_fluoro=filter_fluoro)
-        for name, image in images.items()
-    }
+    images = load_images(
+        image_folder
+    )
 
-    logger.info('starting manual validation in napari')
+    masks = load_masks(
+        mask_folder
+    )
+
+    image_names = sorted(
+        set(images).intersection(masks)
+    )
+
+    missing_masks = sorted(
+        set(images) - set(masks)
+    )
+
+    masks_without_images = sorted(
+        set(masks) - set(images)
+    )
+
+    if missing_masks:
+        logger.warning(
+            "Images without matching masks:\n"
+            + "\n".join(missing_masks)
+        )
+
+    if masks_without_images:
+        logger.warning(
+            "Masks without matching images:\n"
+            + "\n".join(masks_without_images)
+        )
+
+    if not image_names:
+        raise RuntimeError(
+            "No matching image and Cellpose mask pairs were found."
+        )
+
+    logger.info(
+        f"Found {len(image_names)} matching image-mask pairs"
+    )
+
     already_filtered = {
-        fname.replace('_mask.npy', '')
+        fname.replace(
+            "_mask.npy",
+            "",
+        )
         for fname in os.listdir(output_folder)
-        if fname.endswith('_mask.npy')
+        if fname.endswith("_mask.npy")
     }
 
-    for name, image in images.items():
+    image_names = [
         name
-        if name not in already_filtered:
-            _ = validate_with_napari(image, name, filtered_masks[name])
+        for name in image_names
+        if name not in already_filtered
+    ]
+
+    if TEST_N_IMAGES is not None:
+        image_names = image_names[
+            :TEST_N_IMAGES
+        ]
+
+        logger.warning(
+            f"TEST MODE: processing "
+            f"{len(image_names)} image(s)"
+        )
+
+    logger.info(
+        "Starting automated mask filtering"
+    )
+
+    for index, name in enumerate(
+        image_names,
+        start=1,
+    ):
+        logger.info(
+            f"Processing {index}/{len(image_names)}: {name}"
+        )
+
+        image = images[
+            name
+        ]
+
+        cells_mask = masks[
+            name
+        ]
+
+        if image.shape[-2:] != cells_mask.shape:
+            raise ValueError(
+                f"Image-mask shape mismatch for {name}: "
+                f"image={image.shape}, "
+                f"mask={cells_mask.shape}"
+            )
+
+        filtered_mask = filter_masks_auto(
+            image_stack=image,
+            cells_mask=cells_mask,
+            filter_fluoro=filter_fluoro,
+        )
+
+        logger.info(
+            f"Opening Napari for {name}"
+        )
+
+        validate_with_napari(
+            image_stack=image,
+            image_name=name,
+            cells_mask=filtered_mask,
+        )
+
+    logger.info(
+        "Napari mask QC complete"
+    )
 
 
-# Entry Point
-if __name__ == '__main__':
-    run_qc_pipeline(filter_fluoro=True)
+# ============================================================
+# entry point
+# ============================================================
+
+if __name__ == "__main__":
+    run_qc_pipeline(
+        filter_fluoro=True
+    )
