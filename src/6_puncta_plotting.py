@@ -111,10 +111,12 @@ INCLUDE_PA30_IN_FINAL_OUTPUT = False
 
 # Optional manual order.
 # Leave empty to preserve the peptide order found in the CSV.
-PEPTIDE_ORDER = []
-
-
-# ============================================================
+PEPTIDE_ORDER = [
+    "LL-37", "HTN3", "BMAP", "PR-39", "CAL1", "CAT4", "CROT", "BUFO",
+    "OREO", "LT1A", "LT8A", "CU1A", "MAUR", "PARA", "CECR", "MOLL",
+    "ARMI", "TRIC",
+]
+#============================================================
 # FIGURE SETTINGS
 # ============================================================
 
@@ -129,6 +131,14 @@ VIOLIN_WIDTH = 0.75
 
 CELL_POINT_SIZE = 18
 PLATE_POINT_SIZE = 90
+
+# Each peptide receives a different shade from Matplotlib's Reds colormap.
+# Raise RED_SHADE_MIN if the lightest peptide is too pale; lower
+# RED_SHADE_MAX if the darkest peptide is too dark.
+RED_SHADE_MIN = 0.70
+RED_SHADE_MAX = 1
+CELL_POINT_COLOR = "darkgray"
+AVERAGE_POINT_COLOR = "black"
 
 CELL_JITTER_WIDTH = 0.22
 PLATE_OFFSET_WIDTH = 0.12
@@ -954,6 +964,38 @@ if cell_summary.empty:
 # CHOOSE PEPTIDE ORDER
 # ============================================================
 
+# Rename the preprocessing labels only after negative-control filtering.
+# This preserves the original names while controls and intensity floors are
+# being identified, but uses the requested names in final CSVs and figures.
+PEPTIDE_DISPLAY_NAMES = {
+    "LL37": "LL-37",
+    "HTN3": "HTN3",
+    "BMAP": "BMAP",
+    "PR39": "PR-39",
+    "CATHL1": "CAL1",
+    "CATH41": "CAT4",
+    "CROT": "CROT",
+    "BUF": "BUFO",
+    "OREO": "OREO",
+    "LTC1": "LT1A",
+    "LT8A": "LT8A",
+    "CU1A": "CU1A",
+    "MAURI": "MAUR",
+    "PARAB": "PARA",
+    "CECRO": "CECR",
+    "MOLLUSC": "MOLL",
+    "ARMIN": "ARMI",
+    "TRICH": "TRIC",
+}
+
+cell_summary["peptide"] = (
+    cell_summary["peptide"].astype(str).replace(PEPTIDE_DISPLAY_NAMES)
+)
+
+final_puncta_df["peptide"] = (
+    final_puncta_df["peptide"].astype(str).replace(PEPTIDE_DISPLAY_NAMES)
+)
+
 observed_peptides = list(
     cell_summary[
         "peptide"
@@ -966,7 +1008,6 @@ if PEPTIDE_ORDER:
     requested_order = [
         str(peptide)
         .strip()
-        .upper()
         for peptide in PEPTIDE_ORDER
     ]
 
@@ -1354,6 +1395,15 @@ x_positions = np.arange(
     len(peptide_order)
 )
 
+# Assign progressively darker red shades in the requested peptide order.
+PEPTIDE_COLORS = plt.cm.Reds(
+    np.linspace(
+        RED_SHADE_MIN,
+        RED_SHADE_MAX,
+        len(peptide_order),
+    )
+)
+
 
 unique_plates = sorted(
     plate_summary[
@@ -1411,6 +1461,7 @@ def add_cell_points(axis):
                 PRIMARY_OVERLAP_METRIC
             ],
             s=CELL_POINT_SIZE,
+            color=CELL_POINT_COLOR,
             alpha=0.35,
             edgecolors="none",
             zorder=3,
@@ -1443,7 +1494,7 @@ def add_plate_points(axis):
                 row.plate_mean_overlap_percent,
                 s=PLATE_POINT_SIZE,
                 marker="o",
-                facecolor="black",
+                facecolor=AVERAGE_POINT_COLOR,
                 edgecolor="white",
                 linewidth=1.0,
                 zorder=6,
@@ -1501,6 +1552,7 @@ def format_axis(axis, title):
         [],
         [],
         s=CELL_POINT_SIZE,
+        color=CELL_POINT_COLOR,
         alpha=0.35,
         label="Individual cell",
     )
@@ -1509,7 +1561,7 @@ def format_axis(axis, title):
         [],
         [],
         s=PLATE_POINT_SIZE,
-        facecolor="black",
+        facecolor=AVERAGE_POINT_COLOR,
         edgecolor="white",
         linewidth=1.0,
         label="Plate mean",
@@ -1565,6 +1617,7 @@ ax.bar(
     x_positions,
     bar_means,
     width=BAR_WIDTH,
+    color=PEPTIDE_COLORS,
     alpha=0.35,
     edgecolor="black",
     linewidth=1.2,
@@ -1692,12 +1745,17 @@ violin_parts = ax.violinplot(
 )
 
 
-for body in violin_parts[
-    "bodies"
-]:
+for body, peptide_color in zip(
+    violin_parts["bodies"],
+    PEPTIDE_COLORS,
+):
+
+    body.set_facecolor(
+        peptide_color
+    )
 
     body.set_alpha(
-        0.30
+        0.70
     )
 
     body.set_edgecolor(
