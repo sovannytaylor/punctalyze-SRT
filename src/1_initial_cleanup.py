@@ -19,11 +19,13 @@ output_folder = '26118_results/initial_cleanup/'
 image_extensions = ['.czi', '.tif', '.tiff', '.lif', '.nd2']
 
 
-def squarify(image_stack):
+def squarify(image_stack, target_size=None):
 
     # make the last two (Y, X) dimensions square
     rows, cols = image_stack.shape[-2:]
-    max_dim = max(rows, cols)
+    max_dim = max(rows, cols) if target_size is None else target_size
+    if max_dim < max(rows, cols):
+        raise ValueError("Target size is smaller than the image")
     pad_r = max_dim - rows
     pad_c = max_dim - cols
 
@@ -31,6 +33,31 @@ def squarify(image_stack):
     padding = [(0, 0)] * (image_stack.ndim - 2)
     padding += [(0, pad_r), (0, pad_c)]
     return np.pad(image_stack, padding, mode='constant', constant_values=0)
+
+def pad_all_images(output_folder):
+    """Pad all saved NumPy images to one common square size."""
+    files = sorted(os.path.join(output_folder, name)
+                   for name in os.listdir(output_folder)
+                   if name.endswith('.npy'))
+    if not files:
+        raise RuntimeError('No images found for padding')
+
+    target_size = max(max(np.load(file, mmap_mode='r').shape[-2:])
+                      for file in files)
+    logger.info(f'Common target size: {target_size} x {target_size}')
+
+    for file in files:
+        image = np.load(file)
+        if image.shape[-2:] != (target_size, target_size):
+            padded = squarify(image, target_size)
+            np.save(file, padded)
+        logger.info(f'{os.path.basename(file)}: {image.shape[-2:]} -> {(target_size, target_size)}')
+
+    if not all(np.load(file, mmap_mode='r').shape[-2:] == (target_size, target_size)
+               for file in files):
+        raise RuntimeError('Padding validation failed')
+    logger.info('All images have identical spatial dimensions')
+
 
 # function for multi-scene data
 
@@ -258,6 +285,12 @@ if __name__ == '__main__':
     if not image_names:
         raise RuntimeError("No images found. Check input path and filters.")
     logger.info(f"Found {len(image_names)} images for conversion")
+    # Convert first, then pad the entire dataset to one common size.
+    pad_dataset = True
     for name in image_names:
-        image_converter(name, output_folder=f'{output_folder}', pad=True)
+        image_converter(name, output_folder=output_folder, pad=False)
+
+    if pad_dataset:
+        pad_all_images(output_folder)
+
     logger.info('initial cleanup complete :-)')
